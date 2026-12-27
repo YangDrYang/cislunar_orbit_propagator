@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cislunar-propagator"
+version = "0.1.0"
+description = "Moon-centered J2000 numerical propagation and Earth–Moon CR3BP reference orbits"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "scipy>=1.10", "spiceypy>=6"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+plot = ["matplotlib>=3.7"]
+
+[project.scripts]
+cislunar-propagate = "cislunar_propagator.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+cislunar_propagator = ["data/gravity_models/*.txt", "data/kernels/*", "data/orbits/*.csv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

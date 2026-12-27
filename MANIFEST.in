@@ -1,0 +1,5 @@
+include AUDIT.md
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include tools *.py
+include docs/orbits.png

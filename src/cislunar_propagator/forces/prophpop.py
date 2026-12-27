@@ -1,0 +1,67 @@
+"""Moon-centered J2000 equations of motion adapted from prop/prophpop.py."""
+
+import numpy as np
+import spiceypy as spice
+
+from .accelalb import accelalb
+from .accelharmonic import accelharmonic
+from .accelpntmasses import accelpntmasses
+from .accelrel import accelrel
+from .accelsrp import accelsrp
+
+
+def gravity(t, state, model):
+    """Lunar gravity, differential third-body forces and relativity in km/s²."""
+    pos = state[:3]
+    frame = model["frame"]
+    moon, earth = model["centralPlanet"], model["Earth"]
+    harmonics = model["prop"]["harmonics"]
+    rotation = spice.pxfrm2(frame["from"], frame["to"], t, t).T
+    acc = accelharmonic(
+        pos, rotation, harmonics["degree"], harmonics["order"],
+        harmonics["Cnm"], harmonics["Snm"], moon["GM"], moon["RE"],
+    )
+
+    if earth["GM"]:
+        rotation = spice.pxfrm2(frame["fromE"], frame["to"], t, t).T
+        earth_pos = spice.spkezr("EARTH", t, frame["to"], "NONE", "MOON")[0][:3]
+        args = (
+            rotation, harmonics["degreeE"], harmonics["orderE"],
+            harmonics["ECnm"], harmonics["ESnm"], earth["GM"], earth["RE"],
+        )
+        # Subtract the Moon's acceleration in the same Earth gravity field.
+        acc += accelharmonic(pos - earth_pos, *args) - accelharmonic(-earth_pos, *args)
+
+    bodies = model["pointMasses"]
+    acc += accelpntmasses(
+        pos, bodies["stringName"], bodies["GM"], t, frame["integr"],
+        moon["stringName"], model,
+    )
+    if model["sat"]["rel"]:
+        acc += accelrel(
+            pos, state[3:6], moon["GM"], model["sat"]["rel"], model["const"]["c"]
+        )
+    return acc
+
+
+def radiation(t, state, model, beta_interp=None):
+    """Solar radiation pressure and optional Earth albedo in km/s²."""
+    sat = model["sat"]
+    srp = sat["srp"]
+    if srp["stochastic"] and beta_interp is not None:
+        # Keep the integrator's intermediate beta values local to this evaluation.
+        srp = dict(srp, beta=float(beta_interp(t)))
+        sat = dict(sat, srp=srp)
+    args = (t, model["frame"]["integr"], model["centralPlanet"]["stringName"], model)
+    acc = np.zeros(3)
+    if srp["stochastic"] or srp["CR"]:
+        acc = accelsrp(state, srp, model["const"], "SUN", *args)
+    if sat["alb"]["enabled"]:
+        acc += accelalb(state, sat, model["const"], "EARTH", *args)
+    return acc
+
+
+def prophpop(t, X0, model, beta_interp=None):
+    """Return [velocity, acceleration] at ET t for state X0 in km and km/s."""
+    acc = gravity(t, X0, model) + radiation(t, X0, model, beta_interp)
+    return np.concatenate((X0[3:6], acc))

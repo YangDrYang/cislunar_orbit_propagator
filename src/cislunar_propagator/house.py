@@ -278,6 +278,9 @@ def house_predict(
         square-root covariance recovery
     sr_delta : SR-HOUSE mean-weight threshold (owner default -0.5)
     """
+    reset = getattr(propagator, "reset", None)
+    if callable(reset):
+        reset()
     dist = gaussian_distribution(mean, cov, skew=skew, kurt=kurt)
     if square_root:
         points, _, weights, kurt_used = house_sigma_points(dist, delta=None)

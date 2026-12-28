@@ -50,6 +50,11 @@ def test_moments_match_definition():
     assert_allclose(result["raw4"], np.mean(centered**4, 0) / std**4)
     assert_allclose(result["exkurt"], result["raw4"] - 3.0)
     assert_allclose(result["mean_offset"], mean)
+    n = len(samples)
+    g1 = np.sqrt(n * (n - 1)) / (n - 2) * result["skew"]
+    g2 = ((n - 1) / ((n - 2) * (n - 3))) * ((n + 1) * result["exkurt"] + 6.0)
+    assert_allclose(result["skew_g1"], g1)
+    assert_allclose(result["exkurt_g2"], g2)
 
 
 def test_restart_identity_keeps_finite_moments():
@@ -111,6 +116,43 @@ def test_lunar_propagator_advances_epoch_across_chunks():
     assert_allclose(continued, direct, atol=1e-7, rtol=0)
     # A 6 h Fast arc is long enough for the Earth ephemeris shift to matter.
     assert np.linalg.norm(continued[0, :3] - restarted_from_t0[0, :3]) > 0.05
+
+
+def test_reused_lunar_propagator_resets_to_start_epoch():
+    sig = np.array([1.0, 1.0, 1.0, 1e-5, 1e-5, 1e-5])
+    with kernels():
+        orb = LoadState("ELFO", LoadModel("Fast"))
+        sat = orb["sat"]
+        x0 = np.asarray(sat["X0iner"], dtype=float)
+        t0 = float(sat["t0"])
+        propagator = make_lunar_propagator(orb, t0, workers=1)
+        first = femc_fixed(x0, sig, propagator, seconds=600.0)
+        # femc_fixed resets a reusable propagator, so a second independent
+        # call must start at the original epoch rather than 600 s later.
+        second = femc_fixed(x0, sig, propagator, seconds=600.0)
+        propagator.reset()
+        states = x0[None, :]
+        betas = np.zeros(1)
+        again = propagator(states, betas, 600.0)
+        direct = propagate_ensemble(states, 600.0, orb=orb, t0=t0)
+    assert_allclose(first["mean"], second["mean"], atol=1e-10, rtol=0)
+    assert_allclose(again, direct, atol=1e-10, rtol=0)
+
+
+def test_moment_matched_redraw_does_not_amplify_kurtosis():
+    from cislunar_propagator.femc import _moment_matched_redraw
+
+    rng = np.random.default_rng(4)
+    states = rng.normal(size=(80, 6))
+    states[:6, 0] *= 2.4
+    before = moments(states)
+    after = moments(_moment_matched_redraw(states))
+    assert_allclose(after["mean"], before["mean"], atol=1e-10, rtol=0)
+    assert_allclose(after["std"], before["std"], rtol=1e-8, atol=1e-10)
+    # The old forward Cornish-Fisher map turned excess kurtosis near 1
+    # into values of order 100. The redraw keeps each axis near its
+    # current kurtosis.
+    assert np.all(np.abs(after["raw4"] - before["raw4"]) < 1.5)
 
 
 def test_propagate_ensemble_honors_explicit_t0_over_seq_time():

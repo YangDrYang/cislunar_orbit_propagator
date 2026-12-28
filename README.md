@@ -38,6 +38,25 @@ The four short names select the original Cartesian states at **2024-01-01 00:00 
 
 The repository names the first two cases LRO and ELFO. The aliases `llr` and `efo` select those cases. `llo`, `lro`, `elfo` and `dro14` also work.
 
+## FEMC uncertainty propagation
+
+Fixed-size Ensemble Moment Closure (FEMC) propagates a 47-node ensemble that matches the initial mean and diagonal covariance, then reports the sample mean, standard deviation, skewness, raw fourth moment and excess kurtosis. `femc_fixed` is the primary method: every node is integrated through the nonlinear propagator with no restarts. States use this package's Moon-centered J2000 units (km and km/s). There is no atmospheric drag. An optional per-node solar-radiation scale `beta = CR * A / m` is available when the force model includes SRP.
+
+`python examples/elfo_femc.py` starts from the ELFO state, applies a 1 km / 1 cm s⁻¹ diagonal 1-sigma, runs FEMC-fixed for 72 hours on the Fast model used by `examples/efo.py`, and compares the moments with a Monte Carlo sample. Horizon, ensemble size and Monte Carlo count are flags (`--hours`, `--n`, `--mc`). Results and a histogram figure are written under `output/`. A Cornish-Fisher restart variant is available as `femc_restart` with lunar altitude and perilune checks; prefer the fixed design for long arcs.
+
+```python
+from cislunar_propagator import LoadModel, LoadState, femc_fixed, kernels
+from cislunar_propagator.femc import make_lunar_propagator
+import numpy as np
+
+sig = np.array([1.0, 1.0, 1.0, 1e-5, 1e-5, 1e-5])  # km, km/s
+with kernels():
+    orb = LoadState("ELFO", LoadModel("Fast"))
+    sat = orb["sat"]
+    propagator = make_lunar_propagator(orb, sat["t0"])
+    result = femc_fixed(sat["X0iner"], sig, propagator, seconds=72 * 3600)
+```
+
 - `python examples/lro_2020.py` runs the older `RefLRO` case at 30-second spacing and writes `output/ORBdata.csv`. Use `--duration 86400` for the original full day.
 - `python examples/generate_mci.py` converts six phased relay seeds into Moon-centered inertial states and propagates each for one hour.
 - `python -m pip install ".[plot]"` and `python examples/plot_orbits.py` regenerate the [four orbit projections](docs/orbits.png) in `output/orbits.png`.

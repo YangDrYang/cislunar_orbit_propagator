@@ -164,12 +164,21 @@ def fourth_order_ensemble(n, mean, std, skew, kurt, *, allow_reduced_kurtosis=Fa
 
 
 def sample_independent(n, mean, std, skew, kurt, seed):
-    """Independent Monte Carlo draws, one fitted marginal per axis."""
-    rng = np.random.default_rng(seed)
+    """Independent Monte Carlo draws, one fitted marginal per axis.
+
+    Each sample uses its own ``SeedSequence`` child, so the draw for
+    sample ``i`` does not depend on the worker count or the batching.
+    """
     mean = np.asarray(mean, dtype=float)
-    out = np.empty((n, mean.size))
-    for j in range(mean.size):
-        out[:, j] = sample_axis(n, mean[j], std[j], skew[j], kurt[j], rng)
+    std = np.asarray(std, dtype=float)
+    skew = np.asarray(skew, dtype=float)
+    kurt = np.asarray(kurt, dtype=float)
+    out = np.empty((int(n), mean.size))
+    children = np.random.SeedSequence(seed).spawn(int(n))
+    for i, child in enumerate(children):
+        rng = np.random.default_rng(child)
+        for j in range(mean.size):
+            out[i, j] = sample_axis(1, mean[j], std[j], skew[j], kurt[j], rng)[0]
     return out
 
 

@@ -23,8 +23,6 @@ accumulate mean drift over long arcs.
 from __future__ import annotations
 
 import copy
-from concurrent.futures import ProcessPoolExecutor
-import multiprocessing as mp
 
 import numpy as np
 
@@ -454,10 +452,13 @@ def _propagate_one(state, beta, seconds, orb, t0, tstep, options, apply_srp):
 
 def _worker_propagate(payload):
     state, beta, seconds, orb, t0, tstep, options, apply_srp = payload
-    with kernels():
-        return _propagate_one(
-            state, beta, seconds, orb, t0, tstep, options, apply_srp
-        )
+    return _propagate_one(
+        state, beta, seconds, orb, t0, tstep, options, apply_srp
+    )
+
+
+def _worker_propagate_batch(batch):
+    return [_worker_propagate(payload) for payload in batch]
 
 
 def propagate_ensemble(
@@ -526,16 +527,9 @@ def propagate_ensemble(
         for i in range(n)
     ]
 
-    if workers == 1:
-        out = np.empty((n, 6))
-        with kernels():
-            for i, payload in enumerate(payloads):
-                out[i] = _propagate_one(*payload)
-        return out
+    from .parallel import map_batches
 
-    ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
-        finals = list(pool.map(_worker_propagate, payloads))
+    finals = map_batches(_worker_propagate_batch, payloads, workers=workers)
     return np.asarray(finals, dtype=float)
 
 
@@ -615,8 +609,11 @@ def _propagate_one_7d(state7, seconds, orb, t0, tstep, options, area_to_mass, sa
 
 
 def _worker_propagate_7d(payload):
-    with kernels():
-        return _propagate_one_7d(*payload)
+    return _propagate_one_7d(*payload)
+
+
+def _worker_propagate_7d_batch(batch):
+    return [_worker_propagate_7d(payload) for payload in batch]
 
 
 def propagate_ensemble_7d(
@@ -657,13 +654,9 @@ def propagate_ensemble_7d(
          float(area_to_mass), sample_dts)
         for i in range(len(states))
     ]
-    if workers == 1:
-        with kernels():
-            finals = [_propagate_one_7d(*payload) for payload in payloads]
-        return np.asarray(finals, dtype=float)
-    ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=int(workers), mp_context=ctx) as pool:
-        finals = list(pool.map(_worker_propagate_7d, payloads))
+    from .parallel import map_batches
+
+    finals = map_batches(_worker_propagate_7d_batch, payloads, workers=workers)
     return np.asarray(finals, dtype=float)
 
 

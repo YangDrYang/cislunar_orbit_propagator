@@ -87,14 +87,21 @@ def _prepare(args):
 def _run_one(args, method):
     orb, t0, mean, seconds, workers = _prepare(args)
     sig, skew, kurt = _distribution(args)
-    build = "femc" if method == "element-restart" else method
-    n = args.n_mc if method == "mc" else args.n_femc
-    states, weights, clips = build_initial_states(
-        build, mean, sig, skew, kurt, args.n_mc, args.seed, n_femc=n if method != "mc" else args.n_femc,
-    )
     if method == "mc":
-        states, weights, clips = build_initial_states("mc", mean, sig, skew, kurt, args.n_mc, args.seed)
-    label = method if method != "femc" else f"femc-{n}"
+        label = "mc"
+        states, weights, clips = build_initial_states(
+            "mc", mean, sig, skew, kurt, args.n_mc, args.seed,
+        )
+    elif method in {"femc", "element-restart"}:
+        label = f"femc-{args.n_femc}" if method == "femc" else "element-restart"
+        states, weights, clips = build_initial_states(
+            "femc", mean, sig, skew, kurt, args.n_mc, args.seed, n_femc=args.n_femc,
+        )
+    else:
+        label = method
+        states, weights, clips = build_initial_states(
+            method, mean, sig, skew, kurt, args.n_mc, args.seed,
+        )
     print(f"{label}: {len(states)} nodes, Cr clips {clips}, workers {workers}", flush=True)
     with kernels():
         assembled = run_method(

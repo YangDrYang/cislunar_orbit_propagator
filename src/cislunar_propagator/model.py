@@ -14,7 +14,7 @@ def LoadModel(modeldef="Fast", orb=None):
         isE = 1  # Consider the Earth as a perturbation
         isS = 1  # Consider the Sun as a perturbation
         RC = 1.3  # Reflection coefficient
-        isGR = 1  # Use general relativity
+        isGR = 0  # Relativity is negligible for these lunar arcs
         isJ = 1  # Consider Jupiter as a perturbation
         HarmDE = 3  # Maximum degree of the Earth harmonics
         HarmOE = 3  # Maximum order of the Earth harmonics

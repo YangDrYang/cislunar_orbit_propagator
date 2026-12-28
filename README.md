@@ -102,7 +102,7 @@ Bootstrap standard errors on the 2000-sample Monte Carlo cloud are about 0.05–
 
 ### Non-Gaussian 7-D ELFO with SRP
 
-`python examples/elfo_nongaussian7.py` keeps the Gaussian 6-D comparison above and adds a separate 72 h Ref-model case. The catalog ELFO state is advanced 0.001468 s to perilune, where radial velocity is zero. The state is `[x, y, z, vx, vy, vz, Cr]` with `dCr/dt = 0`, area-to-mass 0.02 m²/kg, nominal `Cr = 1.3`, and `Cr` clipped to `[1, 2]`. Each Cartesian axis starts with sigma 1 km or 1 cm/s, skewness +1 and kurtosis 30. `Cr` starts with sigma 0.1, skewness 0 and kurtosis 3. Monte Carlo draws independent Johnson SU marginals. A 2000-sample draw does not realize kurtosis 30: that law is heavy-tailed, and the initial sample kurtosis ranged from about 11 to 39.
+`python examples/elfo_nongaussian7.py` keeps the Gaussian 6-D comparison above and adds a separate 72 h Ref-model case. The current `Ref` model has relativity off (`isGR = 0`). The 7-D tables below were computed before that change, when `Ref` still included the relativistic correction. The catalog ELFO state is advanced 0.001468 s to perilune, where radial velocity is zero. The state is `[x, y, z, vx, vy, vz, Cr]` with `dCr/dt = 0`, area-to-mass 0.02 m²/kg, nominal `Cr = 1.3`, and `Cr` clipped to `[1, 2]`. Each Cartesian axis starts with sigma 1 km or 1 cm/s, skewness +1 and kurtosis 30. `Cr` starts with sigma 0.1, skewness 0 and kurtosis 3. Monte Carlo draws independent Johnson SU marginals. A 2000-sample draw does not realize kurtosis 30: that law is heavy-tailed, and the initial sample kurtosis ranged from about 11 to 39.
 
 FEMC nodes match mean, variance, skewness and kurtosis on each axis. Forty-seven equal-weight nodes cannot reach kurtosis 30 at skewness 1; the feasible maximum is 23.94, and FEMC-47 uses that value. FEMC-large uses 150 nodes and reaches kurtosis 30. HOUSE uses `delta = 0` and raises `Cr` kurtosis from 3 to 7. SR-HOUSE uses the unadjusted rule, with mean weight `w0 = 0.459770`, and keeps `Cr` kurtosis 3. Moments are recorded every 20 minutes and at each perilune. The tables, histories and figures are `output/elfo_nongaussian7.md`, `output/elfo_nongaussian7.csv`, `output/elfo_nongaussian7_history.npz`, `output/elfo_nongaussian7_skew.png` and `output/elfo_nongaussian7_exkurt.png`.
 
@@ -159,7 +159,7 @@ Holding `Cr` at 1.3 changes the FEMC-large Cartesian standard deviations by less
 | Model | Lunar gravity | Differential Earth gravity | Additional forces |
 | --- | --- | --- | --- |
 | `Fast` (default) | 8 × 8 | 2 × 2 | None with the default satellite parameters |
-| `Ref` | 150 × 150 | 3 × 3 | Sun and Jupiter barycenter, lunar relativistic correction and direct solar radiation pressure with lunar shadow |
+| `Ref` | 150 × 150 | 3 × 3 | Sun and Jupiter barycenter and direct solar radiation pressure with lunar shadow. Relativity is off. |
 
 Both models use AIUB-GRL350B in MOON_PA and EGM2008 in ITRF93. Defaults are deterministic, with DOP853, relative tolerance `1e-10` and absolute tolerance `1e-12`. The output cadence is independent of the adaptive integration step. Set `max_step` to limit internal steps. Earth albedo is disabled by default, as in the original equations of motion.
 

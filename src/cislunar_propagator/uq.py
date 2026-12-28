@@ -112,7 +112,7 @@ def interpolate_states(times, states, query):
 def _propagate_record_one(payload):
     state7, orb, t0, seconds, detect_step, save_dts, area_to_mass = payload
     state7 = np.asarray(state7, dtype=float)
-    cr = float(np.clip(state7[6], 1.0, 2.0))
+    cr = float(clip_cr(state7[6])[0])
     local = _copy_orb(orb)
     local["sat"]["srp"]["A"] = float(area_to_mass) * float(local["sat"]["srp"]["m"])
     local["sat"]["srp"]["CR"] = cr
@@ -357,10 +357,9 @@ def _run_element_restart_record(
             if elapsed - 1e-9 <= query <= elapsed + dt + 1e-9:
                 saved[:, j, :] = interpolate_ensemble(local_grid, chunk_states, query - elapsed)
         states = record["final"]
-        states[:, 6], _ = clip_cr(states[:, 6])
         if index < n_chunks - 1:
+            # _element_restart already clips Cr with clip_cr.
             states = _element_restart(states)
-            states[:, 6], _ = clip_cr(states[:, 6])
         elapsed += dt
         epoch += dt
 

@@ -586,7 +586,7 @@ def clip_cr(cr, cr_min=CR_MIN, cr_max=CR_MAX):
 
 def _propagate_one_7d(state7, seconds, orb, t0, tstep, options, area_to_mass, sample_dts=None):
     state7 = np.asarray(state7, dtype=float)
-    cr = float(np.clip(state7[6], CR_MIN, CR_MAX))
+    cr = float(clip_cr(state7[6])[0])
     local = copy.deepcopy(orb)
     local["sat"]["srp"]["A"] = float(area_to_mass) * float(local["sat"]["srp"]["m"])
     local["sat"]["srp"]["CR"] = cr

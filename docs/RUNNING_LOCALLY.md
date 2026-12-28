@@ -10,7 +10,7 @@ python -m pip install -e .
 python scripts/check_kernels.py
 ```
 
-The pinned versions are NumPy 2.5.5, SciPy 1.18.1, SpiceyPy 8.4.0, Matplotlib 3.11.2 and pytest 9.2.0. A conda alternative is:
+The pinned versions are NumPy 2.5.5, SciPy 1.18.1, SpiceyPy 8.4.0, Matplotlib 3.11.2 and pytest 9.2.0. Both `Fast` and `Ref` leave the relativity flag `isGR` off. The 60 s detection output is unchanged. A conda alternative is:
 
 ```bash
 conda env create -f environment.yml

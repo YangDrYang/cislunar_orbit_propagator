@@ -139,6 +139,11 @@ def test_sampling_and_inputs():
         propagate("dro", 60, model="unknown")
 
 
+def test_relativity_is_off_for_fast_and_ref():
+    assert LoadModel("Fast")["sat"]["rel"] == 0
+    assert LoadModel("Ref")["sat"]["rel"] == 0
+
+
 def test_harmonics_at_poles_and_zero_order():
     r = np.array([0.0, 0.0, 2000.0])
     mu = 4902.7999671

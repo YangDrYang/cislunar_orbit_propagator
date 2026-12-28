@@ -58,18 +58,24 @@ def make_ensemble(x0, sig, n=47, seed=7, beta0=0.0, sig_beta=0.0):
     sig = np.asarray(sig, dtype=float)
     if x0.shape != (6,) or sig.shape != (6,):
         raise ValueError("x0 and sig must be six-vectors")
-    if n < 2:
-        raise ValueError("ensemble size n must be at least 2")
+    if n <= 6:
+        raise ValueError("ensemble size n must be greater than 6 to match a 6-D covariance")
     if not np.isfinite(x0).all() or not np.isfinite(sig).all() or np.any(sig < 0):
         raise ValueError("x0 must be finite and sig must be finite and nonnegative")
 
     rng = np.random.default_rng(seed)
     z = rng.normal(size=(n, 6))
     z -= z.mean(0)
-    std = z.std(0)
-    if np.any(std < 1e-15):
-        raise RuntimeError("ensemble draw has a vanishing component standard deviation")
-    z /= std
+    cov = (z.T @ z) / n
+    try:
+        chol = np.linalg.cholesky(cov)
+    except np.linalg.LinAlgError as exc:
+        raise RuntimeError("ensemble draw covariance is singular") from exc
+    # Whiten so the population covariance is identity, then apply the
+    # requested diagonal scales. Column-wise standardization alone would
+    # leave nonzero cross-covariances.
+    z = np.linalg.solve(chol, z.T).T
+    z -= z.mean(0)
     states = x0 + z * sig
 
     if sig_beta > 0:
@@ -179,10 +185,19 @@ def _cornish_fisher_restart(
     """
     mean = states.mean(0)
     c = states - mean
-    cov = np.cov(c.T, ddof=0) + np.eye(6) * 1e-12
+    # Scale by the current marginal std before the covariance factorisation.
+    # Position in km and velocity in km/s otherwise make the covariance
+    # too ill-conditioned for a stable Cholesky whitening.
+    scale = np.maximum(states.std(0, ddof=0), 1e-15)
+    y = c / scale
+    cov = np.cov(y.T, ddof=0)
+    # The propagated cloud is nearly rank-deficient: position and velocity
+    # become strongly correlated. A small ridge keeps the Cholesky factor
+    # from amplifying the Cornish-Fisher step along those thin directions.
+    cov = cov + np.eye(6) * 1e-6
     try:
         L = np.linalg.cholesky(cov)
-        w = np.linalg.solve(L, c.T).T
+        w = np.linalg.solve(L, y.T).T
     except np.linalg.LinAlgError:
         return states
 
@@ -196,7 +211,7 @@ def _cornish_fisher_restart(
             zj /= s
         w[:, j] = zj
 
-    new = mean + w @ L.T
+    new = mean + (w @ L.T) * scale
     alts = np.linalg.norm(new[:, :3], axis=1) - re
     if alts.min() < alt_min:
         return states
@@ -206,13 +221,23 @@ def _cornish_fisher_restart(
         rp = _perilune_radius(new, mu=mu)
         if np.any(rp < re + alt_min):
             return states
+    # Independent Cornish-Fisher updates on a nearly rank-deficient orbital
+    # cloud can create a Cartesian outlier even when the covariance is kept.
+    # Reject that redraw and keep the propagated nodes.
+    def _max_abs_z(cloud):
+        centred = cloud - cloud.mean(0)
+        spread = np.maximum(cloud.std(0, ddof=0), 1e-15)
+        return np.max(np.abs(centred / spread))
+
+    if _max_abs_z(new) > _max_abs_z(states) + 1e-12:
+        return states
     return new
 
 
 def femc_restart(x0, sig, propagator, seconds, chunk=3600.0, n=47, seed=7,
                  beta0=0.0, sig_beta=0.0, nominal=None,
                  alt_min=0.0, alt_max=None, re=MOON_RADIUS_KM,
-                 mu=MOON_GM_KM3_S2, check_perilune=True):
+                 mu=MOON_GM_KM3_S2, check_perilune=True, return_final=False):
     """Propagate with periodic Cornish-Fisher restarts every ``chunk`` seconds.
 
     The SRP scales are held fixed across restarts. Only the Cartesian
@@ -229,7 +254,12 @@ def femc_restart(x0, sig, propagator, seconds, chunk=3600.0, n=47, seed=7,
         x0, sig, n=n, seed=seed, beta0=beta0, sig_beta=sig_beta
     )
     if seconds == 0:
-        return moments(states, nominal)
+        result = moments(states, nominal)
+        if return_final:
+            result["final"] = states
+            result["betas"] = betas
+            result["n_chunks"] = 0
+        return result
 
     n_chunks = max(1, int(round(seconds / chunk)))
     dt = seconds / n_chunks
@@ -240,7 +270,12 @@ def femc_restart(x0, sig, propagator, seconds, chunk=3600.0, n=47, seed=7,
                 states, re=re, alt_min=alt_min, alt_max=alt_max,
                 mu=mu, check_perilune=check_perilune,
             )
-    return moments(states, nominal)
+    result = moments(states, nominal)
+    if return_final:
+        result["final"] = states
+        result["betas"] = betas
+        result["n_chunks"] = n_chunks
+    return result
 
 
 def _apply_srp_beta(orb, beta):
@@ -264,7 +299,8 @@ def _propagate_one(state, beta, seconds, orb, t0, tstep, options, apply_srp):
     runner_opts = dict(options or {})
     runner_opts["tstep"] = float(tstep)
     runner = LunarOrbitPropagator(t0, state, runner_opts)
-    _, traj = runner.propagate(local, tspan=float(seconds))
+    # Pass tref explicitly so a leftover orb['seq']['Time'] cannot override t0.
+    _, traj = runner.propagate(local, tref=float(t0), tspan=float(seconds))
     return traj[-1]
 
 
@@ -367,13 +403,18 @@ def make_lunar_propagator(
     """Return a FEMC propagator ``(states, betas, seconds) -> (n, 6)``.
 
     The callable uses :func:`propagate_ensemble` and this package's
-    Moon-centered J2000 dynamics.
+    Moon-centered J2000 dynamics. Successive calls advance the start
+    epoch by the requested duration, so restart chunks continue from the
+    absolute time reached by the previous chunk.
     """
+    epoch = {"t0": float(t0)}
 
     def propagator(states, betas, seconds):
-        return propagate_ensemble(
-            states, seconds, orb=orb, t0=t0, betas=betas,
+        final = propagate_ensemble(
+            states, seconds, orb=orb, t0=epoch["t0"], betas=betas,
             apply_srp=apply_srp, tstep=tstep, options=options, workers=workers,
         )
+        epoch["t0"] += float(seconds)
+        return final
 
     return propagator

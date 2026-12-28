@@ -30,6 +30,9 @@ def test_identity_propagator_recovers_initial_sigma():
     states, betas = make_ensemble(x0, sig)
     assert states.shape == (47, 6)
     assert_allclose(states.mean(0), x0, atol=1e-12, rtol=0)
+    centered = states - states.mean(0)
+    cov = (centered.T @ centered) / len(states)
+    assert_allclose(cov, np.diag(sig**2), atol=1e-12, rtol=0)
     assert_array_equal(betas, np.zeros(47))
 
 
@@ -81,5 +84,46 @@ def test_ensemble_rejects_bad_shapes():
     x0 = np.zeros(6)
     with pytest.raises(ValueError, match="six-vectors"):
         make_ensemble(x0, np.ones(3))
-    with pytest.raises(ValueError, match="at least 2"):
-        make_ensemble(x0, np.ones(6), n=1)
+    with pytest.raises(ValueError, match="greater than 6"):
+        make_ensemble(x0, np.ones(6), n=6)
+
+
+def test_restart_does_not_inflate_small_velocity_sigma():
+    x0 = np.array([2400.0, 0.0, 0.0, 0.0, 1.2, 0.8])
+    sig = np.array([1.0, 1.0, 1.0, 1e-8, 1e-8, 1e-8])
+    result = femc_restart(x0, sig, _identity_prop, seconds=7200.0, chunk=3600.0)
+    assert_allclose(result["std"][3:], sig[3:], rtol=0.05)
+
+
+def test_lunar_propagator_advances_epoch_across_chunks():
+    with kernels():
+        orb = LoadState("ELFO", LoadModel("Fast"))
+        sat = orb["sat"]
+        x0 = np.asarray(sat["X0iner"], dtype=float)
+        t0 = float(sat["t0"])
+        states = x0[None, :]
+        betas = np.zeros(1)
+        propagator = make_lunar_propagator(orb, t0, workers=1)
+        mid = propagator(states, betas, 6 * 3600.0)
+        continued = propagator(mid, betas, 6 * 3600.0)
+        direct = propagate_ensemble(states, 12 * 3600.0, orb=orb, t0=t0)
+        restarted_from_t0 = propagate_ensemble(mid, 6 * 3600.0, orb=orb, t0=t0)
+    assert_allclose(continued, direct, atol=1e-7, rtol=0)
+    # A 6 h Fast arc is long enough for the Earth ephemeris shift to matter.
+    assert np.linalg.norm(continued[0, :3] - restarted_from_t0[0, :3]) > 0.05
+
+
+def test_propagate_ensemble_honors_explicit_t0_over_seq_time():
+    with kernels():
+        orb = LoadState("ELFO", LoadModel("Fast"))
+        sat = orb["sat"]
+        x0 = np.asarray(sat["X0iner"], dtype=float)
+        t0 = float(sat["t0"])
+        orb["seq"] = {"Time": t0 - 3600.0, "a": {"type": "Propag", "span": 60.0}}
+        honored = propagate_ensemble(x0[None, :], 6 * 3600.0, orb=orb, t0=t0)
+        expected = propagate_ensemble(
+            x0[None, :], 6 * 3600.0, orb=LoadState("ELFO", LoadModel("Fast")), t0=t0
+        )
+        stale = propagate_ensemble(x0[None, :], 6 * 3600.0, orb=orb, t0=t0 - 3600.0)
+    assert_allclose(honored, expected, atol=1e-10, rtol=0)
+    assert np.linalg.norm(honored[0, :3] - stale[0, :3]) > 0.05

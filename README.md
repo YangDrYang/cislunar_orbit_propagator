@@ -51,6 +51,19 @@ The repository names the first two cases LRO and ELFO. The aliases `llr` and `ef
 
 Both models use AIUB-GRL350B in MOON_PA and EGM2008 in ITRF93. Defaults are deterministic, with DOP853, relative tolerance `1e-10` and absolute tolerance `1e-12`. The output cadence is independent of the adaptive integration step. Set `max_step` to limit internal steps. Earth albedo is disabled by default, as in the original equations of motion.
 
+### Optional compiled spherical harmonics
+
+The default gravity kernel is the original NumPy/scalar implementation, so results stay bit-identical to previous releases. An optional Numba-compiled, register-only kernel in `forces/accelharmonic.py` evaluates the same normalized recurrence and matches each acceleration call to about `1e-15` relative. SPICE lookups are unchanged.
+
+Install the extra and enable the kernel with an environment variable:
+
+```bash
+python -m pip install ".[fast]"
+export CISLUNAR_NUMBA_HARMONICS=1
+```
+
+Accepted truthy values are `1`, `true`, `yes` and `on`. If Numba is missing, or the variable is unset, the original kernel is used. The first compiled call includes JIT time; later calls reuse the cached machine code. `Ref` (Moon 150×150) benefits most. Fast 8×8 still uses the compiled path when the flag is on.
+
 **Coverage.** The packaged Earth orientation kernel limits both models to 2000-01-01 00:00 through 2025-08-08 00:00 UTC. The bundled DE440 subset covers that interval. For other dates, load additional planetary and orientation kernels covering the entire arc with `kernels(path1, path2, ...)` and use the class interface below. This also applies to the original 1994 `RefClementine` state. A current calendar date does not affect the fixed example epochs.
 
 ### Custom state and state transition matrix
@@ -94,8 +107,11 @@ These six-vectors use normalized barycentric rotating coordinates in LU and LU/T
 ```bash
 python -m pip install -e ".[test]"
 python -m pytest -q
+CISLUNAR_NUMBA_HARMONICS=1 python -m pytest -q
 python -m pip install build
 python -m build
 ```
+
+The compiled-harmonics tests are skipped unless Numba is installed. Run the suite once with the flag off and once with `CISLUNAR_NUMBA_HARMONICS=1` after `python -m pip install ".[test,fast]"`.
 
 The wheel contains the runtime code and data. The source archive also includes the examples, tests, diagram, kernel extraction tool and [repository audit](AUDIT.md). The audit records numerical comparisons, source attribution, data provenance and outstanding release checks.

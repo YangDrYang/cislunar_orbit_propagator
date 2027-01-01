@@ -2,11 +2,145 @@
 
 from functools import lru_cache
 import math
+import os
 
 import numpy as np
 
+# Optional acceleration: the fused kernel is used only when numba is installed
+# AND the environment variable CISLUNAR_NUMBA_HARMONICS is set to a truthy value.
+# It reproduces the NumPy/scalar implementation to ~1e-15 relative per call; the
+# default remains the original implementation so results are bit-identical.
+try:
+    from numba import njit
+    _NUMBA_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _NUMBA_AVAILABLE = False
+    def njit(*args, **kwargs):  # pragma: no cover
+        def deco(f):
+            return f
+        return deco if not (args and callable(args[0])) else args[0]
+
+_HAS_NUMBA = _NUMBA_AVAILABLE and os.environ.get("CISLUNAR_NUMBA_HARMONICS", "0").strip().lower() in ("1", "true", "yes", "on")
+
 # Below this degree a scalar Legendre recurrence beats the NumPy loops.
 _SCALAR_DEGREE = 20
+
+
+if _NUMBA_AVAILABLE:
+    @njit(cache=True)
+    def _accelharmonic_numba(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
+        """Fused register-only spherical harmonics matching accelharmonic() to ~1e-15."""
+        x = E[0, 0] * r[0] + E[0, 1] * r[1] + E[0, 2] * r[2]
+        y = E[1, 0] * r[0] + E[1, 1] * r[1] + E[1, 2] * r[2]
+        z = E[2, 0] * r[0] + E[2, 1] * r[1] + E[2, 2] * r[2]
+
+        rho = math.hypot(x, y)
+        d = math.hypot(rho, z)
+        inv_d = 1.0 / d
+        latgc = math.atan2(z, rho)
+        s = math.sin(latgc)
+        c = math.cos(latgc)
+
+        lon = math.atan2(y, x) if rho > 0.0 else 0.0
+        cos_lon = math.cos(lon)
+        sin_lon = math.sin(lon)
+
+        rad_n = np.zeros(n_max + 1)
+        nor_n = np.zeros(n_max + 1)
+        eas_n = np.zeros(n_max + 1)
+
+        p_mm = 1.0
+        dp_mm = 0.0
+
+        for m in range(m_max + 1):
+            if m > 0:
+                f_diag = math.sqrt(3.0) if m == 1 else math.sqrt((2.0 * m + 1.0) / (2.0 * m))
+                dp_mm = -m * s * f_diag * p_mm
+                p_mm = f_diag * c * p_mm
+            cos_m = math.cos(m * lon)
+            sin_m = math.sin(m * lon)
+
+            # n = m
+            C_val = Cnm[m, m]
+            S_val = Snm[m, m]
+            cs = C_val * cos_m + S_val * sin_m
+            sc = S_val * cos_m - C_val * sin_m
+            rad_n[m] += p_mm * cs
+            nor_n[m] += dp_mm * cs
+            if rho > 0.0:
+                eas_n[m] += m * p_mm * sc
+            elif m == 1:
+                eas_n[m] += dp_mm * S_val
+
+            if m < n_max:
+                f_sub = math.sqrt(2.0 * m + 3.0)
+                p_prev2 = p_mm
+                dp_prev2 = dp_mm
+                p_prev1 = f_sub * s * p_mm
+                dp_prev1 = f_sub * (c * p_mm + s * dp_mm)
+
+                n = m + 1
+                C_val = Cnm[n, m]
+                S_val = Snm[n, m]
+                cs = C_val * cos_m + S_val * sin_m
+                sc = S_val * cos_m - C_val * sin_m
+                rad_n[n] += p_prev1 * cs
+                nor_n[n] += dp_prev1 * cs
+                if rho > 0.0:
+                    eas_n[n] += m * p_prev1 * sc
+                elif m == 1:
+                    eas_n[n] += dp_prev1 * S_val
+
+                for n in range(m + 2, n_max + 1):
+                    a = math.sqrt((2.0 * n + 1.0) / ((n - m) * (n + m)))
+                    b = math.sqrt(((n + m - 1.0) * (n - m - 1.0)) / (2.0 * n - 3.0))
+                    a1 = a * math.sqrt(2.0 * n - 1.0)
+                    ab = a * b
+                    p_cur = a1 * s * p_prev1 - ab * p_prev2
+                    dp_cur = a1 * (s * dp_prev1 + c * p_prev1) - ab * dp_prev2
+
+                    C_val = Cnm[n, m]
+                    S_val = Snm[n, m]
+                    cs = C_val * cos_m + S_val * sin_m
+                    sc = S_val * cos_m - C_val * sin_m
+                    rad_n[n] += p_cur * cs
+                    nor_n[n] += dp_cur * cs
+                    if rho > 0.0:
+                        eas_n[n] += m * p_cur * sc
+                    elif m == 1:
+                        eas_n[n] += dp_cur * S_val
+
+                    p_prev2 = p_prev1
+                    dp_prev2 = dp_prev1
+                    p_prev1 = p_cur
+                    dp_prev1 = dp_cur
+
+        gm_d2 = GM / (d * d)
+        ratio = R_ref / d
+        radial = 0.0
+        north = 0.0
+        east = 0.0
+        for n in range(n_max + 1):
+            w_n = gm_d2 * (ratio ** n)
+            radial -= (w_n * (n + 1)) * rad_n[n]
+            north += w_n * nor_n[n]
+            east += w_n * eas_n[n]
+        if rho > 0.0:
+            east *= d / rho
+        else:
+            sgn_z = 1.0 if z > 0.0 else (-1.0 if z < 0.0 else 0.0)
+            east *= -sgn_z
+
+        horizontal = (rho * radial - z * north) * inv_d
+        ab0 = horizontal * cos_lon - east * sin_lon
+        ab1 = horizontal * sin_lon + east * cos_lon
+        ab2 = (z * radial + rho * north) * inv_d
+
+        out = np.empty(3)
+        out[0] = E[0, 0] * ab0 + E[1, 0] * ab1 + E[2, 0] * ab2
+        out[1] = E[0, 1] * ab0 + E[1, 1] * ab1 + E[2, 1] * ab2
+        out[2] = E[0, 2] * ab0 + E[1, 2] * ab1 + E[2, 2] * ab2
+        return out
 
 
 def accelharmonic(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
@@ -20,6 +154,14 @@ def accelharmonic(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
         if d2 == 0.0:
             raise ValueError("Gravity is undefined at the body center")
         return -Cnm[0, 0] * GM * r / (d2 * math.sqrt(d2))
+
+    if _HAS_NUMBA:
+        if float(np.dot(r, r)) == 0.0:
+            raise ValueError("Gravity is undefined at the body center")
+        return _accelharmonic_numba(
+            r, np.asarray(E, dtype=float), int(n_max), int(m_max),
+            Cnm, Snm, float(GM), float(R_ref),
+        )
 
     x, y, z = E @ r
     rho = np.hypot(x, y)

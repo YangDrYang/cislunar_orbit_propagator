@@ -1,8 +1,10 @@
 """Batched Fast and Ref dynamics for GPU ensembles.
 
 SPICE is sampled on the CPU onto a short time tape: Earth, Sun and Jupiter
-barycenter positions, plus the Moon and Earth rotation matrices. A fixed-step
-RK4 then evaluates every spacecraft together:
+barycenter positions, plus the Moon and Earth rotation matrices. The ensemble
+is then integrated with SciPy's DOP853, the same method and the same default
+tolerances as :class:`~cislunar_propagator.orbit_propagator.LunarOrbitPropagator`
+(``rtol=1e-10``, ``atol=1e-12``). Every stage evaluates all spacecraft together:
 
 * lunar spherical harmonics (8×8 Fast, 150×150 Ref, AIUB-GRL350B)
 * differential Earth harmonics (2×2 Fast, 3×3 Ref, EGM2008)
@@ -13,18 +15,25 @@ RK4 then evaluates every spacecraft together:
 :func:`propagate_full_batch` turns albedo and relativity off and turns SRP on
 for both modes. JAX compiles the batch and uses a GPU when one is visible.
 Without JAX, or with ``backend="numpy"``, the same formulas run as a
-vectorized NumPy loop. Both paths use float64.
+vectorized NumPy loop. Both paths use float64. The step-size controller is
+the DOP853 controller; its error norm is the worst member of the batch, so
+one orbit cannot loosen the tolerance of another.
 """
 
 from __future__ import annotations
 
 import numpy as np
+from scipy.integrate import solve_ivp
+from scipy.integrate._ivp.rk import DOP853
 
-from .gpu_batch import _as_batch, _numpy_runner, _output_times, _select_backend
+from .gpu_batch import _as_batch, _jax_device, _output_times, _select_backend
 from .kernels import kernels
 from .model import LoadModel
 
 _SRP_CR = 1.3
+_RTOL = 1e-10
+_ATOL = 1e-12
+_STATE = 6
 
 
 def apply_force_switches(model, *, srp=True, albedo=False, relativity=False, cr=_SRP_CR):
@@ -60,6 +69,42 @@ def prepare_model(model="Fast", *, srp=True, albedo=False, relativity=False, cr=
     )
 
 
+class _EnsembleDOP853(DOP853):
+    """DOP853 that keeps a separate local-error test for every six-state.
+
+    Stages and the step-size controller are SciPy's. The shared step is
+    accepted only when every spacecraft meets ``atol + rtol * abs(y)``,
+    using the same embedded 5th/3rd-order estimate as a one-orbit DOP853.
+    """
+
+    def __init__(self, fun, t0, y0, t_bound, ensemble_width=_STATE, **kwargs):
+        width = int(ensemble_width)
+        if width <= 0:
+            raise ValueError("ensemble_width must be positive")
+        self.ensemble_width = width
+        super().__init__(fun, t0, y0, t_bound, **kwargs)
+        if self.n % width:
+            raise ValueError("state length is not a multiple of ensemble_width")
+
+    def _estimate_error_norm(self, K, h, scale):
+        err5 = np.dot(K.T, self.E5) / scale
+        err3 = np.dot(K.T, self.E3) / scale
+        width = self.ensemble_width
+        err5 = np.reshape(err5, (-1, width))
+        err3 = np.reshape(err3, (-1, width))
+        err5_sq = np.sum(err5 * err5, axis=1)
+        err3_sq = np.sum(err3 * err3, axis=1)
+        denom = err5_sq + 0.01 * err3_sq
+        norms = np.zeros(err5.shape[0], dtype=float)
+        positive = denom > 0.0
+        norms[positive] = (
+            np.abs(h) * err5_sq[positive] / np.sqrt(denom[positive] * width)
+        )
+        if norms.size == 0:
+            return 0.0
+        return float(np.max(norms))
+
+
 def propagate_full_batch(
     states0,
     t0,
@@ -71,7 +116,9 @@ def propagate_full_batch(
     albedo=False,
     relativity=False,
     cr=_SRP_CR,
-    max_step=5.0,
+    rtol=_RTOL,
+    atol=_ATOL,
+    max_step=np.inf,
     ephem_step=5.0,
     backend="auto",
     device="auto",
@@ -82,24 +129,33 @@ def propagate_full_batch(
     ephemeris time in seconds past J2000. ``duration_s`` and ``step_s`` are
     seconds; the initial and final epochs are both returned.
 
-    The defaults switch SRP on and switch Earth albedo and relativity off.
-    SPICE is sampled every ``ephem_step`` seconds and interpolated in the
-    integrator, including on the GPU path.
+    The integrator is DOP853 with the same default ``rtol`` and ``atol`` as
+    :class:`~cislunar_propagator.orbit_propagator.LunarOrbitPropagator`.
+    ``max_step`` is the same limit (infinite by default). The defaults switch
+    SRP on and switch Earth albedo and relativity off. SPICE is sampled every
+    ``ephem_step`` seconds and interpolated inside the right-hand side,
+    including on the GPU path. Output times do not constrain the internal steps.
 
     Returns ``times`` of shape ``(T,)``, ``states`` of shape ``(N, T, 6)``
-    and an ``info`` dict with the backend, device and the switches actually used.
+    and an ``info`` dict with the backend, device, method and the switches used.
     """
     states = _as_batch(states0)
     t0 = float(t0)
     duration_s = float(duration_s)
     max_step = float(max_step)
     ephem_step = float(ephem_step)
+    rtol = float(rtol)
+    atol = float(atol)
     if not np.isfinite(t0):
         raise ValueError("t0 must be finite")
     if not np.isfinite(duration_s) or duration_s < 0.0:
         raise ValueError("duration_s must be finite and nonnegative")
-    if not np.isfinite(max_step) or max_step <= 0.0:
-        raise ValueError("max_step must be positive and finite")
+    if not max_step > 0.0:
+        raise ValueError("max_step must be positive")
+    if not np.isfinite(ephem_step) or ephem_step <= 0.0:
+        raise ValueError("ephem_step must be positive and finite")
+    if not (np.isfinite(rtol) and rtol > 0.0 and np.isfinite(atol) and atol > 0.0):
+        raise ValueError("rtol and atol must be positive and finite")
     loaded = prepare_model(
         model, srp=srp, albedo=albedo, relativity=relativity, cr=cr
     )
@@ -109,11 +165,14 @@ def propagate_full_batch(
         if times.size == 1:
             propagated = states.copy()[:, None, :]
             chosen, device_name, _runner = _select_backend(backend, device)
+            nfev = 0
         else:
-            chosen, device_name, propagated = _integrate(
-                states, times, loaded, tape, max_step, backend, device
+            chosen, device_name, propagated, nfev = _integrate(
+                states, times, loaded, tape, max_step, rtol, atol, backend, device
             )
-    info = _info(chosen, device_name, model, loaded, max_step, ephem_step)
+    info = _info(
+        chosen, device_name, model, loaded, max_step, ephem_step, rtol, atol, nfev
+    )
     return times, np.asarray(propagated, dtype=float), info
 
 
@@ -201,10 +260,14 @@ class _StaticModel:
         self.luminosity = float(model["const"]["Ls"])
 
 
-def _info(backend, device, mode, model, max_step, ephem_step):
+def _info(backend, device, mode, model, max_step, ephem_step, rtol, atol, nfev):
     return {
         "backend": backend,
         "device": device,
+        "method": "DOP853",
+        "rtol": rtol,
+        "atol": atol,
+        "nfev": int(nfev),
         "mode": "Ref" if str(mode).lower() == "ref" else "Fast",
         "max_step": max_step,
         "ephem_step": ephem_step,
@@ -233,21 +296,47 @@ def _tape_arrays(tape, xp):
     return {key: _as_xp(value, xp) for key, value in tape.items()}
 
 
-def _integrate(states, times, model, tape, max_step, backend, device):
-    chosen, device_name, runner = _select_backend(backend, device)
+def _integrate(states, times, model, tape, max_step, rtol, atol, backend, device):
+    chosen, device_name, _runner = _select_backend(backend, device)
     xp = np if chosen == "numpy" else _jax_numpy()
     prepared = _bind(_StaticModel(model), xp)
     geometry = _tape_arrays(tape, xp)
+    count = states.shape[0]
 
-    def rhs(xp_step, t, y):
-        acc = _acceleration_state(xp_step, t, y, prepared, geometry)
-        return xp_step.concatenate((y[..., 3:], acc), axis=-1)
+    def derivatives(time, state):
+        acc = _acceleration_state(xp, time, state, prepared, geometry)
+        return xp.concatenate((state[..., 3:], acc), axis=-1)
 
     if chosen == "numpy":
-        propagated = _numpy_runner(states, times, rhs, max_step)
+        def fun(time, flat):
+            return np.asarray(derivatives(float(time), flat.reshape(count, _STATE))).ravel()
+
+        solution = _solve(fun, states, times, max_step, rtol, atol)
     else:
-        propagated = runner(states, times, rhs, max_step)
-    return chosen, device_name, propagated
+        import jax
+        jax.config.update("jax_enable_x64", True)
+        placed = _jax_device(jax, device)
+        with jax.default_device(placed):
+            compiled = jax.jit(derivatives)
+
+            def fun(time, flat):
+                state = xp.asarray(flat.reshape(count, _STATE))
+                return np.asarray(compiled(float(time), state), dtype=float).ravel()
+
+            solution = _solve(fun, states, times, max_step, rtol, atol)
+    propagated = solution.y.reshape(count, _STATE, times.size).transpose(0, 2, 1)
+    return chosen, device_name, propagated, solution.nfev
+
+
+def _solve(fun, states, times, max_step, rtol, atol):
+    solution = solve_ivp(
+        fun, (float(times[0]), float(times[-1])), np.ascontiguousarray(states).ravel(),
+        method=_EnsembleDOP853, t_eval=np.ascontiguousarray(times),
+        rtol=rtol, atol=atol, max_step=max_step, ensemble_width=_STATE,
+    )
+    if not solution.success or solution.y.shape[1] != times.size:
+        raise RuntimeError(f"Orbit integration failed: {solution.message}")
+    return solution
 
 
 def _jax_numpy():

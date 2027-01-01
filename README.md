@@ -1,21 +1,38 @@
-# Cislunar propagator
+# Cislunar propagator — M-GEqOE branch
 
-**Original developer** — Quentin Gautier developed the original [Lunar Orbit Propagator](https://github.com/Quent2G/Lunar-Orbit-Propagator) on which this Python package is based. UNSW CSE COMP9900 capstone project A-NEVER-SLEEP-TEAM has translate the MATLAB into Python. Grok Bot is further used to generate this repo and tidy up the code.  
+This is the `mgeqoe-propagator` branch. `main` is the Cartesian propagator, including the optional compiled spherical-harmonic kernel. This branch keeps that Cartesian code and adds `MGeqoePropagator`, a Moon-centered Modified Generalized Equinoctial Orbital Element integrator. Cartesian states still go in and come out.
 
-**Citation** — If you use this code in your research, please cite [the paper listed on Google Scholar](https://scholar.google.com/citations?view_op=view_citation&hl=en&user=0XZJ-c0AAAAJ&sortby=pubdate&citation_for_view=0XZJ-c0AAAAJ:rTD5ala9j4wC).
+**Original developer** — Quentin Gautier developed the original [Lunar Orbit Propagator](https://github.com/Quent2G/Lunar-Orbit-Propagator) on which this Python package is based. UNSW CSE COMP9900 capstone project A-NEVER-SLEEP-TEAM has translate the MATLAB into Python. Grok Bot is further used to generate this repo and tidy up the code.
+
+**Citation** — If you use this code in your research, please cite [the paper listed on Google Scholar](https://scholar.google.com/citations?view_op=view_citation&hl=en&user=0XZJ-c0AAAAJ&sortby=pubdate&citation_for_view=0XZJ-c0AAAAJ:rTD5ala9j4wC). The M-GEqOE formulation follows Gupta & DeMars, [arXiv:2603.20110](https://arxiv.org/abs/2603.20110).
 
 Propagate Moon-centered spacecraft states in J2000 with SPICE ephemerides, or integrate Earth–Moon relay orbits in the rotating circular restricted three-body problem (CR3BP). The package includes the gravity tables, kernels and reference trajectories needed for the examples. Propagation runs offline after installation.
 
-## Quick start
+## Formulation
 
-From this directory in a Python 3.10+ environment, install the package and run a ten-minute LRO arc.
+M-GEqOE integrates the same Moon-centered J2000 dynamics as the Cartesian propagator, in the element set `[p_tilde, p1, p2, q1, q2, L]`. Two preprint corrections are applied: the transverse basis vector in Eqs. 7 and 12 is `e_f`, not `e_h`, and the third-body potential energy in Eq. 44 is `U = -U_P + U_offset`.
+
+Lunar and Earth spherical harmonics are absorbed into the potential `U`, with the exact partial `dU/dt` from the SPICE `sxform` rotation rate. The Sun and solar radiation pressure stay in the non-potential acceleration `P`. An optional `sun_in_U` setting moves the solar point-mass potential into `U` with Battin's gauge.
+
+## Install
+
+Python 3.10+ is required. From this directory:
 
 ```bash
 python -m pip install .
-python -m cislunar_propagator llr --duration 600 --step 30 --model Ref --csv output/lro.csv
+python -m pip install ".[fast]"
 ```
 
-The equivalent console command is `cislunar-propagate`. CSV columns are ET seconds past J2000, three position components in km and three velocity components in km/s. The first and final epochs are included even when the last interval is shorter than the requested step.
+The `fast` extra installs Numba. M-GEqOE uses a compiled harmonic and right-hand-side kernel when Numba is present, and a pure-Python fallback otherwise. The Cartesian propagator uses its compiled harmonic kernel only when `CISLUNAR_NUMBA_HARMONICS` is `1`, `true`, `yes` or `on`. The first compiled call pays the JIT cost; later calls reuse the cached machine code.
+
+## Quick start
+
+```bash
+python -m cislunar_propagator llr --duration 600 --step 30 --model Ref --csv output/lro.csv
+python -m cislunar_propagator efo --duration 600 --step 60 --propagator mgeqoe
+```
+
+The equivalent console command is `cislunar-propagate`. CSV columns are ET seconds past J2000, three position components in km and three velocity components in km/s.
 
 ```python
 from cislunar_propagator import propagate
@@ -25,49 +42,89 @@ print(times.shape, states.shape)  # (721,) (721, 6)
 print(states[-1, :3])            # Moon-centered position in km
 ```
 
+## Cartesian and M-GEqOE side by side
+
+Both propagators take the same model dictionary and the same `LoadModel("Fast")` or `LoadModel("Ref")` toggles. Package defaults, `rtol=1e-10` and `atol=1e-12`, are too loose for multi-day M-GEqOE arcs. Use `rtol=1e-13` and `atol=1e-15` for those comparisons. The first M-GEqOE call in a process includes the Numba compile.
+
+```python
+from cislunar_propagator import LoadModel, LoadState, LunarOrbitPropagator, MGeqoePropagator, kernels
+
+opts = {"tstep": 60, "rtol": 1e-13, "atol": 1e-15}
+with kernels():
+    model = LoadState("efo", LoadModel("Fast"))
+    t0, x0 = model["sat"]["t0"], model["sat"]["X0iner"]
+    _, cart = LunarOrbitPropagator(t0, x0, opts).propagate(model, tspan=600)
+    _, mgeqoe = MGeqoePropagator(t0, x0, opts).propagate(model, tspan=600)
+print(cart[-1, :3])
+print(mgeqoe[-1, :3])
+```
+
+`propagate(..., propagator="mgeqoe")` selects the same integrator. For a Ref arc with solar radiation pressure, pass `shadow_restarts=True` to the Cartesian propagator so both sides restart at the shadow boundary.
+
+## Model toggles
+
+| Toggle | Cartesian | M-GEqOE |
+| --- | --- | --- |
+| Lunar harmonics degree and order | Yes | Yes, absorbed into `U` |
+| Earth harmonics degree and order | Yes | Yes, absorbed into `U` |
+| Earth, Sun, Jupiter | Yes | Yes |
+| Static solar radiation pressure and lunar shadow | Yes | Yes |
+| Earth albedo | Yes, off by default | Yes, off by default |
+| General relativity | Yes, in `Ref` | Ignored, with a `RuntimeWarning` |
+| Stochastic SRP | Yes | Raises `ValueError` |
+| State transition matrix | Yes | Raises `NotImplementedError` |
+
+`Fast` uses Moon 8×8 and Earth 2×2. `Ref` uses Moon 150×150, Earth 3×3, Sun, Jupiter, relativity and static SRP. Both use AIUB-GRL350B in MOON_PA and EGM2008 in ITRF93. Earth albedo is off by default.
+
+## Shadow handling
+
+The native radiation model is a binary lunar shadow. On this branch, M-GEqOE holds that shadow state fixed for each segment, finds the boundary with a terminal event, refines the root and starts a fresh integration at the crossing. No Runge–Kutta stage sees the discontinuity.
+
+The Cartesian propagator still steps through the shadow unless `shadow_restarts=True` is set. That flag is off by default, so the Cartesian path matches `main`.
+
+## Validation
+
+Latest tight-tolerance run on this branch: `rtol=1e-13`, `atol=1e-15`, `isGR=0`. Cartesian restarts are on for the Ref arcs. `Δr` is the maximum position difference of M-GEqOE from that Cartesian trajectory.
+
+| Arc | Mode | Cartesian (s) | M-GEqOE (s) | Max Δr (mm) |
+| --- | --- | ---: | ---: | ---: |
+| LRO 600 s | Fast | 0.030 | 0.013 | 0.00067 |
+| LRO 600 s | Ref | 0.779 | 0.148 | 0.0000083 |
+| LRO 12 h | Fast | 1.29 | 0.455 | 0.036 |
+| LRO 12 h | Ref | 54.4 | 7.79 | 0.026 |
+| ELFO 72 h | Fast | 2.07 | 1.01 | 0.078 |
+| ELFO 72 h | Ref | 14.0 | 2.56 | 0.030 |
+| NRHO 7 d | Fast | 0.581 | 0.620 | 0.073 |
+| NRHO 7 d | Ref | 4.52 | 2.08 | 0.326 |
+| DRO 10 d | Fast | 0.195 | 0.169 | 0.256 |
+| DRO 10 d | Ref | 1.26 | 0.437 | 0.472 |
+
+The first M-GEqOE call in a process includes the Numba compile. The table is from one sequential run, so later rows reuse the compiled kernel.
+
+## Limitations
+
+DRO14 is out of scope for this branch. The 14-day arc stops at about day 10.4, when the Moon-centered angular momentum changes sign and `|h|` drops below 2000 km²/s. Earth's tide then dominates the Moon's gravity, and the Moon-centered element set is ill-conditioned. Candidate remedies are hybrid switching to Cartesian integration, Earth-centered GEqOE, and Kustaanheimo–Stiefel regularization. The 10-day DRO arc above remains usable.
+
 ## Examples
 
-The four short names select the original Cartesian states at **2024-01-01 00:00 UTC**. The command line runs the inertial model. The source examples also demonstrate independent checks.
+The four short names select the original Cartesian states at **2024-01-01 00:00 UTC**.
 
 | Run from this directory | Inertial state | What to inspect |
 | --- | --- | --- |
-| `python examples/llr.py` | `RefLRO_2024` | Low lunar orbit of the Lunar Reconnaissance Orbiter (LRO). Compare two force models against a spacecraft ephemeris sample, then run 12 hours. |
-| `python examples/efo.py` | `ELFO` | Elliptical lunar frozen orbit. Sample 72 hours and retrieve the midpoint state. |
-| `python examples/nrho.py` | `NRHO` | Near-rectilinear halo orbit. Run seven days and compare a separate CR3BP loop to the CAPSTONE-like table. |
-| `python examples/dro.py` | `DRO14` | Distant retrograde orbit. Check 120° relay spacing and two-period closure in the rotating frame, then run the stored inertial seed for 14 days. |
+| `python examples/llr.py` | `RefLRO_2024` | LRO. Compare Fast and Ref with a spacecraft ephemeris sample, then run 12 hours. |
+| `python examples/efo.py` | `ELFO` | Elliptical lunar frozen orbit for 72 hours. |
+| `python examples/nrho.py` | `NRHO` | Near-rectilinear halo orbit for seven days. |
+| `python examples/dro.py` | `DRO14` | Distant retrograde orbit. The Cartesian inertial seed runs 14 days. |
 
-The repository names the first two cases LRO and ELFO. The aliases `llr` and `efo` select those cases. `llo`, `lro`, `elfo` and `dro14` also work.
+Add `--propagator mgeqoe` to those examples. `python examples/dro.py --propagator mgeqoe` stops with the angular-momentum error. `python examples/mgeqoe_orbits.py --short` compares both propagators on 600 s arcs.
 
-- `python examples/lro_2020.py` runs the older `RefLRO` case at 30-second spacing and writes `output/ORBdata.csv`. Use `--duration 86400` for the original full day.
-- `python examples/mgeqoe_orbits.py` runs LRO, ELFO, NRHO and DRO with both propagators. Add `--short` for 600 s arcs.
+- `python examples/lro_2020.py` runs the older `RefLRO` case and writes `output/ORBdata.csv`.
 - `python examples/generate_mci.py` converts six phased relay seeds into Moon-centered inertial states and propagates each for one hour.
-- `python -m pip install ".[plot]"` and `python examples/plot_orbits.py` regenerate the [four orbit projections](docs/orbits.png) in `output/orbits.png`.
+- `python -m pip install ".[plot]"` and `python examples/plot_orbits.py` regenerate `output/orbits.png`.
 
-## Choose the dynamics
+The packaged kernels cover 2000-01-01 through 2025-08-08 00:00 UTC. For other dates, load additional kernels with `kernels(path1, path2, ...)`.
 
-| Model | Lunar gravity | Differential Earth gravity | Additional forces |
-| --- | --- | --- | --- |
-| `Fast` (default) | 8 × 8 | 2 × 2 | None with the default satellite parameters |
-| `Ref` | 150 × 150 | 3 × 3 | Sun and Jupiter barycenter, lunar relativistic correction and direct solar radiation pressure with lunar shadow |
-
-Both models use AIUB-GRL350B in MOON_PA and EGM2008 in ITRF93. Defaults are deterministic, with DOP853, relative tolerance `1e-10` and absolute tolerance `1e-12`. The output cadence is independent of the adaptive integration step. Set `max_step` to limit internal steps. Earth albedo is disabled by default, as in the original equations of motion.
-
-### Optional compiled spherical harmonics
-
-The default gravity kernel is the original NumPy/scalar implementation, so results stay bit-identical to previous releases. An optional Numba-compiled, register-only kernel in `forces/accelharmonic.py` evaluates the same normalized recurrence and matches each acceleration call to about `1e-15` relative. SPICE lookups are unchanged.
-
-Install the extra and enable the kernel with an environment variable:
-
-```bash
-python -m pip install ".[fast]"
-export CISLUNAR_NUMBA_HARMONICS=1
-```
-
-Accepted truthy values are `1`, `true`, `yes` and `on`. If Numba is missing, or the variable is unset, the original kernel is used. The first compiled call includes JIT time; later calls reuse the cached machine code. `Ref` (Moon 150×150) benefits most. Fast 8×8 still uses the compiled path when the flag is on.
-
-**Coverage.** The packaged Earth orientation kernel limits both models to 2000-01-01 00:00 through 2025-08-08 00:00 UTC. The bundled DE440 subset covers that interval. For other dates, load additional planetary and orientation kernels covering the entire arc with `kernels(path1, path2, ...)` and use the class interface below. This also applies to the original 1994 `RefClementine` state. A current calendar date does not affect the fixed example epochs.
-
-### Custom state and state transition matrix
+### Custom Cartesian state and state transition matrix
 
 ```python
 import numpy as np
@@ -83,27 +140,7 @@ with kernels():
     print(phi.shape)  # (5, 6, 6)
 ```
 
-Use `runner.propagate(model, tspan=...)` for state only. The STM uses central differences for the acceleration Jacobian. For the velocity dependence of the relativistic correction, set `"stm_options": {"include_vel_jac": True}` in the options dictionary. For a named initial state, use `LoadState("ELFO", model)` inside the block and read `model["sat"]["t0"]` and `model["sat"]["X0iner"]`.
-
-### M-GEqOE propagator
-
-`MGeqoePropagator` integrates the same Moon-centered J2000 force model in Modified Generalized Equinoctial Orbital Elements (Gupta & DeMars, arXiv:2603.20110). Cartesian states go in and come out. Select it with `propagate(..., propagator="mgeqoe")`, `cislunar-propagate --propagator mgeqoe`, or the class directly. Fast and Ref toggles are the same as the Cartesian propagator: lunar and Earth harmonics, Earth, Sun, Jupiter, relativity, static SRP and albedo.
-
-The Sun stays in the non-potential acceleration `P` by default. Pass `{"sun_in_U": True}` to absorb the solar point-mass potential into `U` with Battin's gauge. Lunar and Earth harmonics, including the exact `∂U/∂t` from SPICE `sxform`, are absorbed into `U`. One fused recursion returns `U`, the gradient and the body-fixed acceleration; a Numba kernel is used when Numba is installed. SPICE still supplies the exact rotations, rates and body states on every call.
-
-When static SRP is on, M-GEqOE holds the native binary shadow state fixed on each segment, locates the boundary with a terminal event, refines the root and restarts. The Cartesian propagator keeps its original step-through-shadow behaviour unless `shadow_restarts=True` is set. Stochastic SRP and state-transition matrices are not supported; those calls raise a clear error. General relativity is ignored: if `sat["rel"]` is nonzero, M-GEqOE emits a `RuntimeWarning` and integrates without the relativistic correction.
-
-M-GEqOE uses the same default DOP853 tolerances as the Cartesian propagator. On multi-day arcs those defaults can leave tens to hundreds of millimetres of difference; `rtol=1e-13` and `atol=1e-15` recover sub-millimetre agreement on LRO, ELFO, NRHO and the 10-day DRO when general relativity is off and both propagators restart at the lunar-shadow boundary. The compiled RHS is typically several times faster than the earlier Python M-GEqOE path, and in Ref it is faster than the Cartesian propagator. The Moon-centered elements become ill-conditioned when `|r × v|` is small. The packaged 14-day DRO arc reaches that regime after about 10 days, and the propagator then raises a clear error.
-
-```python
-from cislunar_propagator import propagate
-
-times, states = propagate("efo", 12 * 3600, model="Fast", propagator="mgeqoe")
-```
-
-`python examples/mgeqoe_orbits.py` compares M-GEqOE with the Cartesian propagator on LRO, ELFO, NRHO and DRO. The existing examples accept `--propagator mgeqoe`.
-
-The original stochastic radiation model is available through `model["sat"]["srp"]["stochastic"] = True`. This evolves beta as a zero-mean Gauss–Markov process at the output cadence. Specify `sim_seed` in the runner options for a repeatable stream. SPICE uses process-wide state. Use serial calls or separate processes, and keep the kernel context open for the entire integration.
+The original stochastic radiation model is Cartesian-only: set `model["sat"]["srp"]["stochastic"] = True` and pass `sim_seed` in the runner options. SPICE uses process-wide state. Use serial calls or separate processes, and keep the kernel context open for the entire integration.
 
 ### Rotating reference orbits
 
@@ -117,20 +154,16 @@ arc = propagate_cr3bp(state0, np.linspace(0, tu[-1], 301))
 print(np.max(np.abs(arc[-1] - state0)))
 ```
 
-These six-vectors use normalized barycentric rotating coordinates in LU and LU/TU. The simulation uses 382981 seconds per TU. Phase is a fraction of elapsed time around a reference loop. Only the initial state comes from interpolation. The subsequent trajectory follows the CR3BP differential equations.
-
-**The stored J2000 seeds and the rotating tables describe different trajectories.** For example, `DRO14` reaches a sampled radius of about 186,114 km in the 14-day Fast run. Use `reference_orbit("dro")` or `reference_orbit("nrho")` to check periodic closure. The repository's `cr3bp_to_mci` mapping uses instantaneous Earth–Moon separation and angular rate, so mapping a periodic loop to J2000 also changes its closure properties.
+These six-vectors use normalized barycentric rotating coordinates. The stored J2000 seeds and the rotating tables describe different trajectories. Use `reference_orbit("dro")` or `reference_orbit("nrho")` to check periodic closure.
 
 ## Test and build
 
 ```bash
-python -m pip install -e ".[test]"
+python -m pip install -e ".[test,fast]"
 python -m pytest -q
 CISLUNAR_NUMBA_HARMONICS=1 python -m pytest -q
 python -m pip install build
 python -m build
 ```
 
-The compiled-harmonics tests are skipped unless Numba is installed. Run the suite once with the flag off and once with `CISLUNAR_NUMBA_HARMONICS=1` after `python -m pip install ".[test,fast]"`.
-
-The wheel contains the runtime code and data. The source archive also includes the examples, tests, diagram, kernel extraction tool and [repository audit](AUDIT.md). The audit records numerical comparisons, source attribution, data provenance and outstanding release checks.
+The compiled-harmonics tests are skipped unless Numba is installed. The wheel contains the runtime code and data. The source archive also includes the examples, tests and diagram.

@@ -15,10 +15,17 @@ def main():
     parser.add_argument("--duration", type=float, default=3600, help="elapsed seconds (3600)")
     parser.add_argument("--step", type=float, default=60, help="output interval in seconds (60)")
     parser.add_argument("--model", choices=["Fast", "Ref"], default="Fast")
+    parser.add_argument(
+        "--propagator", choices=["cartesian", "mgeqoe"], default="cartesian",
+        help="Cartesian DOP853 (default) or M-GEqOE",
+    )
     parser.add_argument("--csv", type=Path, help="write ET and J2000 states to this file")
     args = parser.parse_args()
     try:
-        times, states = propagate(args.orbit, args.duration, args.step, model=args.model)
+        times, states = propagate(
+            args.orbit, args.duration, args.step, model=args.model,
+            propagator=args.propagator,
+        )
     except (ValueError, RuntimeError, FileNotFoundError, SpiceyError) as exc:
         parser.error(str(exc))
 

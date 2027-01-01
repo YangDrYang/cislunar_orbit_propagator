@@ -12,9 +12,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration", default=600, type=float, help="Use 86400 for the original day")
     parser.add_argument("--output", type=Path, default=Path("output/ORBdata.csv"))
+    parser.add_argument("--propagator", choices=["cartesian", "mgeqoe"], default="cartesian")
+    parser.add_argument("--model", choices=["Fast", "Ref"], default="Ref")
     args = parser.parse_args()
     times, states = propagate(
-        "RefLRO", args.duration, 30, model="Ref", method="DOP853", rtol=1e-8, atol=1e-12,
+        "RefLRO", args.duration, 30, model=args.model, method="DOP853",
+        rtol=1e-8, atol=1e-12, propagator=args.propagator,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     np.savetxt(

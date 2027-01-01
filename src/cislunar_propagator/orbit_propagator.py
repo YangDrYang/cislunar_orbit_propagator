@@ -13,19 +13,31 @@ from .model import LoadModel
 from .states import LoadState
 
 
-def propagate(orbit, duration_s, step_s=60.0, *, model="Fast", **options):
+def propagate(orbit, duration_s, step_s=60.0, *, model="Fast", propagator="cartesian", **options):
     """Run a named case with packaged kernels and return ET and J2000 states.
 
     Position is in km and velocity in km/s. step_s controls output spacing.
-    Additional options go to LunarOrbitPropagator.
+    ``propagator`` is ``cartesian`` (default) or ``mgeqoe``. Additional options
+    go to the selected propagator.
     """
     with kernels():
         orb = LoadState(orbit, LoadModel(model))
         sat = orb["sat"]
-        runner = LunarOrbitPropagator(
+        runner_cls = _propagator_class(propagator)
+        runner = runner_cls(
             sat["t0"], sat["X0iner"], dict(options, tstep=step_s)
         )
         return runner.propagate(orb, tspan=duration_s)
+
+
+def _propagator_class(name):
+    key = str(name).strip().lower()
+    if key in ("cartesian", "cart", "lunar"):
+        return LunarOrbitPropagator
+    if key in ("mgeqoe", "m-geqoe", "geqoe"):
+        from .mgeqoe_propagator import MGeqoePropagator
+        return MGeqoePropagator
+    raise ValueError("propagator must be 'cartesian' or 'mgeqoe'")
 
 
 class LunarOrbitPropagator:

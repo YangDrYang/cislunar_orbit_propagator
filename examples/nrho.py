@@ -1,5 +1,7 @@
 """Near-rectilinear halo orbit in J2000 and a separate rotating reference."""
 
+import argparse
+
 import numpy as np
 
 from cislunar_propagator import (
@@ -8,7 +10,13 @@ from cislunar_propagator import (
 
 
 def main():
-    times, states = propagate("nrho", 7 * 86400, step_s=1800)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--propagator", choices=["cartesian", "mgeqoe"], default="cartesian")
+    parser.add_argument("--model", choices=["Fast", "Ref"], default="Fast")
+    args = parser.parse_args()
+    times, states = propagate(
+        "nrho", 7 * 86400, step_s=1800, model=args.model, propagator=args.propagator
+    )
     r = np.linalg.norm(states[:, :3], axis=1)
     print(f"Seven-day J2000 arc, sampled radius {r.min():.1f}–{r.max():.1f} km")
 

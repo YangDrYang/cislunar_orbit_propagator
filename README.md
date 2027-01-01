@@ -39,6 +39,7 @@ The four short names select the original Cartesian states at **2024-01-01 00:00 
 The repository names the first two cases LRO and ELFO. The aliases `llr` and `efo` select those cases. `llo`, `lro`, `elfo` and `dro14` also work.
 
 - `python examples/lro_2020.py` runs the older `RefLRO` case at 30-second spacing and writes `output/ORBdata.csv`. Use `--duration 86400` for the original full day.
+- `python examples/mgeqoe_orbits.py` runs LRO, ELFO, NRHO and DRO with both propagators. Add `--short` for 600 s arcs.
 - `python examples/generate_mci.py` converts six phased relay seeds into Moon-centered inertial states and propagates each for one hour.
 - `python -m pip install ".[plot]"` and `python examples/plot_orbits.py` regenerate the [four orbit projections](docs/orbits.png) in `output/orbits.png`.
 
@@ -83,6 +84,22 @@ with kernels():
 ```
 
 Use `runner.propagate(model, tspan=...)` for state only. The STM uses central differences for the acceleration Jacobian. For the velocity dependence of the relativistic correction, set `"stm_options": {"include_vel_jac": True}` in the options dictionary. For a named initial state, use `LoadState("ELFO", model)` inside the block and read `model["sat"]["t0"]` and `model["sat"]["X0iner"]`.
+
+### M-GEqOE propagator
+
+`MGeqoePropagator` integrates the same Moon-centered J2000 force model in Modified Generalized Equinoctial Orbital Elements (Gupta & DeMars, arXiv:2603.20110). Cartesian states go in and come out. Select it with `propagate(..., propagator="mgeqoe")`, `cislunar-propagate --propagator mgeqoe`, or the class directly. Fast and Ref toggles are the same as the Cartesian propagator: lunar and Earth harmonics, Earth, Sun, Jupiter, relativity, static SRP and albedo.
+
+The Sun stays in the non-potential acceleration `P` by default. Pass `{"sun_in_U": True}` to absorb the solar point-mass potential into `U` with Battin's gauge. Lunar and Earth harmonics, including the exact `∂U/∂t` from SPICE `sxform`, are absorbed into `U`. When static SRP is on, the integrator restarts at the Cartesian binary lunar-shadow cone. Stochastic SRP and state-transition matrices are not supported; those calls raise a clear error.
+
+M-GEqOE uses the same default DOP853 tolerances as the Cartesian propagator. On multi-day ELFO arcs those defaults can leave tens to hundreds of millimetres of difference; `rtol=1e-13` and `atol=1e-15` recover sub-millimetre agreement. The Moon-centered elements become ill-conditioned when `|r × v|` is small. The packaged 14-day DRO arc reaches that regime after about 10 days, and the propagator then raises a clear error. LRO, ELFO and NRHO stay well conditioned on the example arcs.
+
+```python
+from cislunar_propagator import propagate
+
+times, states = propagate("efo", 12 * 3600, model="Fast", propagator="mgeqoe")
+```
+
+`python examples/mgeqoe_orbits.py` compares M-GEqOE with the Cartesian propagator on LRO, ELFO, NRHO and DRO. The existing examples accept `--propagator mgeqoe`.
 
 The original stochastic radiation model is available through `model["sat"]["srp"]["stochastic"] = True`. This evolves beta as a zero-mean Gauss–Markov process at the output cadence. Specify `sim_seed` in the runner options for a repeatable stream. SPICE uses process-wide state. Use serial calls or separate processes, and keep the kernel context open for the entire integration.
 

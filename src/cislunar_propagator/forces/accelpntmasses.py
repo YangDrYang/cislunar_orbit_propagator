@@ -1,3 +1,8 @@
+import numpy as np
+
+from .ephem import body_position
+
+
 def accelpntmasses(r, pointMasses, GM, t, frame, centralPlanet, model):
     """
     Compute the acceleration due to point masses (e.g., Sun, Jupiter).
@@ -14,16 +19,11 @@ def accelpntmasses(r, pointMasses, GM, t, frame, centralPlanet, model):
     Returns:
     - acc_pointMasses: ndarray, total acceleration due to point masses [km/s^2]
     """
-    import numpy as np
-    import spiceypy as spice
-
     acc_pointMasses = np.zeros(3)
     for j in range(len(pointMasses)):
         if GM[j] == 0:
             continue
-        # Get the state vector of the point mass relative to the central planet
-        temp = spice.spkezr(pointMasses[j], t, frame, "NONE", centralPlanet)[0]
-        r0j = temp[:3]  # Position vector of point mass j
+        r0j = body_position(pointMasses[j], t, frame, centralPlanet)
 
         # Compute the vectors
         rjS = r - r0j  # Vector from point mass to spacecraft

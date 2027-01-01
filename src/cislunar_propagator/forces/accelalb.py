@@ -25,15 +25,16 @@ def accelalb(
     - accalb: ndarray, acceleration due to Earth's albedo [km/s^2]
     """
     import numpy as np
-    import spiceypy as spice
+
+    from .ephem import body_position
 
     # Get position of the body (e.g., Earth) relative to the central body
-    XB = spice.spkezr(stringBody, t, stringFrame, "NONE", stringCentrBody)[0]
+    XB = body_position(stringBody, t, stringFrame, stringCentrBody)
     # Get position of the Sun relative to the central body
-    XS = spice.spkezr("SUN", t, stringFrame, "NONE", stringCentrBody)[0]
+    XS = body_position("SUN", t, stringFrame, stringCentrBody)
 
     # Unit vector from spacecraft to the body
-    u = XB[:3] - X[:3]
+    u = XB - X[:3]
     u = u / np.linalg.norm(u)
 
     # Satellite parameters
@@ -47,14 +48,14 @@ def accelalb(
     Ls = const["Ls"]  # Solar luminosity [W]
 
     # Compute distances
-    rS = np.linalg.norm(XS[:3] - XB[:3])  # Distance from Sun to body [km]
-    r = np.linalg.norm(XB[:3])  # Distance from body to central body [km]
+    rS = np.linalg.norm(XS - XB)  # Distance from Sun to body [km]
+    r = np.linalg.norm(XB)  # Distance from body to central body [km]
     rL = np.linalg.norm(X[:3])  # Distance from spacecraft to central body [km]
     d = np.sqrt(
         r**2 - model["centralPlanet"]["RE"] ** 2
     )  # Distance from body's surface to central body [km]
     dL = np.linalg.norm(
-        X[:3] - XB[:3]
+        X[:3] - XB
     )  # Distance from spacecraft to body [km]
 
     # Angles

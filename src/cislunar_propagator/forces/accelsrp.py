@@ -24,13 +24,14 @@ def accelsrp(
     - accsrp: ndarray, acceleration due to solar radiation pressure [km/s^2]
     """
     import numpy as np
-    import spiceypy as spice
+
+    from .ephem import body_position
 
     # Get position of the body (e.g., Sun) relative to the central body
-    XB = spice.spkezr(stringBody, t, stringFrame, "NONE", stringCentrBody)[0]
+    XB = body_position(stringBody, t, stringFrame, stringCentrBody)
 
     # Unit vector from spacecraft to the body
-    u = XB[:3] - X[:3]
+    u = XB - X[:3]
     u_norm = np.linalg.norm(u)
     if u_norm == 0:
         u_norm = 1e-10  # Avoid division by zero
@@ -44,13 +45,13 @@ def accelsrp(
     Ls = const["Ls"]  # Solar luminosity [W]
 
     # Distances
-    r = np.linalg.norm(XB[:3])  # Distance from central body to the body [km]
+    r = np.linalg.norm(XB)  # Distance from central body to the body [km]
     rL = np.linalg.norm(X[:3])  # Distance from central body to spacecraft [km]
     d = np.sqrt(
         r**2 - model["centralPlanet"]["RE"] ** 2
     )  # Distance from body's surface to central body [km]
     dL = np.linalg.norm(
-        X[:3] - XB[:3]
+        X[:3] - XB
     )  # Distance from spacecraft to the body [km]
 
     # Angles

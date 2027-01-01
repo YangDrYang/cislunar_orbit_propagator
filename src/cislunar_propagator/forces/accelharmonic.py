@@ -1,12 +1,26 @@
 """Normalized spherical harmonics adapted from prop/accelharmonic.py."""
 
 from functools import lru_cache
+import math
 
 import numpy as np
+
+# Below this degree a scalar Legendre recurrence beats the NumPy loops.
+_SCALAR_DEGREE = 20
 
 
 def accelharmonic(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
     """Inertial gravity in km/s² for a position in km and inertial-to-fixed E."""
+    if not 0 <= m_max <= n_max:
+        raise ValueError("Harmonic order must be between zero and degree")
+    r = np.asarray(r, dtype=float)
+    if n_max == 0:
+        # Degree-zero normalized harmonics reduce to a point mass C00*GM.
+        d2 = float(np.dot(r, r))
+        if d2 == 0.0:
+            raise ValueError("Gravity is undefined at the body center")
+        return -Cnm[0, 0] * GM * r / (d2 * math.sqrt(d2))
+
     x, y, z = E @ r
     rho = np.hypot(x, y)
     d = np.hypot(rho, z)
@@ -14,7 +28,10 @@ def accelharmonic(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
         raise ValueError("Gravity is undefined at the body center")
     latgc = np.arctan2(z, rho)
     lon = np.arctan2(y, x) if rho else 0.0
-    pnm, dpnm = legendre(n_max, m_max, latgc)
+    if n_max <= _SCALAR_DEGREE:
+        pnm, dpnm = _legendre_scalar(n_max, m_max, latgc)
+    else:
+        pnm, dpnm = legendre(n_max, m_max, latgc)
 
     # Sum the original radial, latitude and longitude derivatives by degree.
     n = np.arange(n_max + 1)
@@ -42,6 +59,49 @@ def accelharmonic(r, E, n_max, m_max, Cnm, Snm, GM, R_ref):
         (z * radial + rho * north) / d,
     ])
     return E.T @ a_bf
+
+
+@lru_cache(maxsize=16)
+def _scalar_factors(n, m):
+    """Position-independent scalar recurrence coefficients."""
+    diag = [0.0] * (m + 1)
+    if m:
+        diag[1] = math.sqrt(3.0)
+        for j in range(2, m + 1):
+            diag[j] = math.sqrt((2 * j + 1) / (2 * j))
+    sub = [math.sqrt(2 * j + 3) for j in range(min(n, m + 1))]
+    rec = []
+    for i in range(2, n + 1):
+        row = []
+        for j in range(min(i - 2, m) + 1):
+            a = math.sqrt((2 * i + 1) / ((i - j) * (i + j)))
+            b = math.sqrt(((i + j - 1) * (i - j - 1)) / (2 * i - 3))
+            row.append((a * math.sqrt(2 * i - 1), a * b))
+        rec.append(tuple(row))
+    return diag, sub, rec
+
+
+def _legendre_scalar(n, m, fi):
+    """Scalar evaluation of the same normalized recurrence as legendre()."""
+    pnm = np.zeros((n + 1, m + 1))
+    dpnm = np.zeros_like(pnm)
+    s, c = math.sin(fi), math.cos(fi)
+    pnm[0, 0] = 1.0
+    diag, sub, rec = _scalar_factors(n, m)
+    for j in range(1, m + 1):
+        f = diag[j]
+        pnm[j, j] = f * c * pnm[j - 1, j - 1]
+        dpnm[j, j] = -j * s * f * pnm[j - 1, j - 1]
+    for j in range(min(n, m + 1)):
+        f = sub[j]
+        pnm[j + 1, j] = f * s * pnm[j, j]
+        dpnm[j + 1, j] = f * (c * pnm[j, j] + s * dpnm[j, j])
+    for i, row in enumerate(rec, 2):
+        for j, (a, b) in enumerate(row):
+            prev = pnm[i - 1, j]
+            pnm[i, j] = a * s * prev - b * pnm[i - 2, j]
+            dpnm[i, j] = a * (s * dpnm[i - 1, j] + c * prev) - b * dpnm[i - 2, j]
+    return pnm, dpnm
 
 
 @lru_cache(maxsize=8)

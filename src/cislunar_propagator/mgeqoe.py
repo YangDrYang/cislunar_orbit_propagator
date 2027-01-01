@@ -143,75 +143,42 @@ def nonpotential_acceleration(t, r, v, model, sun_in_U=False):
     return P
 
 
-def mgeqoe_rhs(t, x_M, model, U_offset, sun_in_U=False):
-    """Dimensional M-GEqOE time derivatives at ET t."""
-    mu = float(model["centralPlanet"]["GM"])
-    p_tilde, p1, p2, q1, q2, L = np.asarray(x_M, dtype=float)
-    h_tilde = math.sqrt(p_tilde * mu)
-    cosL = math.cos(L)
-    sinL = math.sin(L)
-    denom = 1.0 + p1 * sinL + p2 * cosL
-    if denom <= 0.0:
-        raise ValueError(f"M-GEqOE radius denominator {denom:.3e} <= 0")
-    r_norm = p_tilde / denom
-    X = r_norm * cosL
-    Y = r_norm * sinL
-    e_X, e_Y, e_Z = equinoctial_frame(q1, q2)
-    r_vec = X * e_X + Y * e_Y
-    e_r = cosL * e_X + sinL * e_Y
-    e_f = -sinL * e_X + cosL * e_Y
-    e_h = e_Z
+def mgeqoe_rhs(t, x_M, model, U_offset, sun_in_U=False, illumination=None):
+    """Dimensional M-GEqOE time derivatives at ET t.
 
-    with evaluation_cache():
-        U, a_U, dU_dt = total_potential_U_a_dUdt(
-            r_vec, t, model, U_offset, sun_in_U=sun_in_U
+    ``illumination`` is the fixed SRP shadow factor for the current segment.
+    When it is omitted, the native binary geometry is sampled at this epoch.
+    """
+    from .forces.shadow import binary_shadowed
+    from .mgeqoe_kernel import evaluate_kernel_rhs, spice_epoch_data
+
+    if illumination is None:
+        if model["sat"]["srp"]["CR"]:
+            epoch = spice_epoch_data(t, model)
+            r = position_from_mgeqoe(x_M)
+            illumination = 0.0 if binary_shadowed(
+                r, epoch["r_sun"], model["centralPlanet"]["RE"]
+            ) else 1.0
+        else:
+            epoch = None
+            illumination = 1.0
+    else:
+        epoch = None
+    rates, h, c_val, _r, _data = evaluate_kernel_rhs(
+        t, x_M, model, U_offset, sun_in_U, float(illumination), epoch=epoch
+    )
+    if c_val <= 0.0:
+        raise ValueError(
+            f"h_tilde^2 - 2 r^2 U = {c_val:.3e} <= 0; increase U_offset."
         )
-        c_val = h_tilde * h_tilde - 2.0 * r_norm * r_norm * U
-        if c_val <= 0.0:
-            raise ValueError(
-                f"h_tilde^2 - 2 r^2 U = {c_val:.3e} <= 0; increase U_offset."
-            )
-        h = math.sqrt(c_val)
-        if h < 2.0e3:
-            raise ValueError(
-                "M-GEqOE is ill-conditioned because the Moon-centered angular "
-                f"momentum h = {h:.3e} km^2/s is too small. This Moon-centered "
-                "element set is a poor fit for arcs that become nearly radial "
-                "about the Moon, such as parts of a distant retrograde orbit."
-            )
-        r_dot = (mu / h_tilde) * (p2 * sinL - p1 * cosL)
-        v_vec = r_dot * e_r + (h / r_norm) * e_f
-        P_vec = nonpotential_acceleration(t, r_vec, v_vec, model, sun_in_U=sun_in_U)
-
-    F_vec = a_U + P_vec
-    F_r = float(np.dot(F_vec, e_r))
-    F_h = float(np.dot(F_vec, e_h))
-    P_r = float(np.dot(P_vec, e_r))
-    P_f = float(np.dot(P_vec, e_f))
-
-    w_X = F_h * (r_norm / h) * cosL
-    w_Y = F_h * (r_norm / h) * sinL
-    w_h = (F_h / h) * (q1 * X - q2 * Y)
-    E_dot = dU_dt + r_dot * P_r + (h / r_norm) * P_f
-    inv_a_tilde = (1.0 - p1 * p1 - p2 * p2) / p_tilde
-    term_U = 2.0 * U - r_norm * F_r
-    q_fac = 1.0 + q1 * q1 + q2 * q2
-
-    p_tilde_dot = (2.0 / mu) * (r_norm * r_norm * E_dot + r_norm * r_dot * term_U)
-    p1_dot = (
-        p2 * ((h - h_tilde) / (r_norm * r_norm) - w_h)
-        + (1.0 / h_tilde) * (X * inv_a_tilde + 2.0 * p2) * term_U
-        + (1.0 / (h_tilde * h_tilde)) * (Y * (r_norm + p_tilde) + r_norm * r_norm * p1) * E_dot
-    )
-    p2_dot = (
-        p1 * (w_h - (h - h_tilde) / (r_norm * r_norm))
-        - (1.0 / h_tilde) * (Y * inv_a_tilde + 2.0 * p1) * term_U
-        + (1.0 / (h_tilde * h_tilde)) * (X * (r_norm + p_tilde) + r_norm * r_norm * p2) * E_dot
-    )
-    q1_dot = 0.5 * w_Y * q_fac
-    q2_dot = 0.5 * w_X * q_fac
-    L_dot = (h / (r_norm * r_norm)) - w_h
-    return np.array([p_tilde_dot, p1_dot, p2_dot, q1_dot, q2_dot, L_dot])
+    if h < 2.0e3:
+        raise ValueError(
+            "M-GEqOE is ill-conditioned because the Moon-centered angular "
+            f"momentum h = {h:.3e} km^2/s is too small. This Moon-centered "
+            "element set is a poor fit for arcs that become nearly radial "
+            "about the Moon, such as parts of a distant retrograde orbit."
+        )
+    return rates
 
 
 def position_from_mgeqoe(x_M):

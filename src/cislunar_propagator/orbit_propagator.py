@@ -56,6 +56,7 @@ class LunarOrbitPropagator:
         self.method = options.get("method", "DOP853")
         self.tstep = float(options.get("tstep", 60.0))
         self.max_step = float(options.get("max_step", np.inf))
+        self.shadow_restarts = bool(options.get("shadow_restarts", False))
         self.times = self.states = self.stms = self.beta_values = None
         self._rng = np.random.default_rng(options.get("sim_seed", 0))
         stm_opts = options.get("stm_options", {})
@@ -243,6 +244,23 @@ class LunarOrbitPropagator:
             raise ValueError("Initial state must be a finite six-vector")
         if len(times) == 1:
             return state[None].copy(), np.eye(6)[None] if with_stm else None
+
+        srp_on = bool(orb["sat"]["srp"]["CR"] or orb["sat"]["srp"].get("stochastic"))
+        if self.shadow_restarts and srp_on and not with_stm and extra_accel is None:
+            from .forces.prophpop import prophpop_fixed_shadow
+            from .shadow_restart import integrate_with_shadow_restarts
+
+            def rhs_fixed(t, y, illumination):
+                return prophpop_fixed_shadow(t, y, orb, illumination)
+
+            states = integrate_with_shadow_restarts(
+                rhs_fixed, times, state, lambda y: y[:3], orb,
+                method=self.method if method is None else method,
+                rtol=self.rtol if rtol is None else rtol,
+                atol=self.atol if atol is None else atol,
+                max_step=self.max_step if max_step is None else max_step,
+            )
+            return states, None
 
         def rhs(t, y):
             if with_stm:

@@ -83,3 +83,25 @@ def prophpop(t, X0, model, beta_interp=None):
     with evaluation_cache():
         acc = _gravity(t, X0, model) + _radiation(t, X0, model, beta_interp)
     return np.concatenate((X0[3:6], acc))
+
+
+def prophpop_fixed_shadow(t, X0, model, illumination):
+    """Cartesian RHS with a fixed native-shadow illumination factor."""
+    from .shadow import srp_acceleration_fixed
+    from .ephem import body_position
+
+    with evaluation_cache():
+        acc = _gravity(t, X0, model)
+        sat = model["sat"]
+        if sat["srp"]["CR"]:
+            r_sun = body_position("SUN", t, model["frame"]["integr"], "MOON")
+            acc = acc + srp_acceleration_fixed(
+                X0[:3], r_sun, sat["srp"], model["const"],
+                illumination=illumination,
+            )
+        if sat["alb"]["enabled"]:
+            acc = acc + accelalb(
+                X0, sat, model["const"], "EARTH",
+                t, model["frame"]["integr"], model["centralPlanet"]["stringName"], model,
+            )
+    return np.concatenate((X0[3:6], acc))

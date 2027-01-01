@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import solve_ivp
 
-from .forces.ephem import body_position
 from .forces.potential import total_potential_U_a_dUdt
 from .mgeqoe import (
     cart_to_mgeqoe,
@@ -18,7 +17,9 @@ from .mgeqoe import (
     position_from_mgeqoe,
     required_U_offset,
 )
+from .mgeqoe_kernel import warn_if_relativity
 from .orbit_propagator import LunarOrbitPropagator
+from .shadow_restart import integrate_with_shadow_restarts
 
 
 def _yang_binary_margin_km(r_km, r_sun, R_moon):
@@ -61,6 +62,7 @@ class MGeqoePropagator:
             raise ValueError("u_offset must be finite")
 
     def _reject_unsupported(self, orb, with_stm=False):
+        warn_if_relativity(orb)
         if orb["sat"]["srp"].get("stochastic"):
             raise ValueError(
                 "M-GEqOE propagation does not support stochastic SRP. "
@@ -129,87 +131,16 @@ class MGeqoePropagator:
         return sol.y.T
 
     def _integrate_shadow(self, orb, times, x0, U_offset):
-        frame = orb["frame"]["integr"]
-        R_moon = float(orb["centralPlanet"]["RE"])
-        cache = {"t": None, "r_S": None}
-
-        def r_sun(t):
-            if cache["t"] != t:
-                cache["t"] = t
-                cache["r_S"] = body_position("SUN", t, frame, "MOON")
-            return cache["r_S"]
-
-        def margin(t, y):
-            return _yang_binary_margin_km(position_from_mgeqoe(y), r_sun(t), R_moon)
-
-        g_app, g_core = 500.0, 30.0
-
-        def max_step_at(t, y):
-            m = abs(margin(t, y))
-            if np.isfinite(self.max_step):
-                cruise = self.max_step
-            else:
-                cruise = 300.0
-            if m < g_core:
-                return min(cruise, 2.0)
-            if m < g_app:
-                return min(cruise, 15.0)
-            return cruise
-
-        events = []
-        for offset in (g_app, g_core, 0.0, -g_core, -g_app):
-            def make_ev(off=offset):
-                def ev(t, y):
-                    return margin(t, y) - off
-                ev.terminal = True
-                ev.direction = 0
-                return ev
-            events.append(make_ev())
-
-        def rhs(t, y):
-            return mgeqoe_rhs(t, y, orb, U_offset, sun_in_U=self.sun_in_U)
-
-        y_out = np.empty((len(times), 6))
-        y_out[0] = x0
-        t_cur = float(times[0])
-        t_end = float(times[-1])
-        y_cur = np.asarray(x0, dtype=float).copy()
-        eps = 1e-6
-
-        while t_cur < t_end - 1e-12:
-            mask = (times > t_cur) & (times <= t_end)
-            idx = np.where(mask)[0]
-            sol = solve_ivp(
-                rhs, (t_cur, t_end), y_cur,
-                method=self.method, t_eval=times[idx], events=events,
-                rtol=self.rtol, atol=self._atol_vec(y_cur), max_step=max_step_at(t_cur, y_cur),
+        def rhs_fixed(t, y, illumination):
+            return mgeqoe_rhs(
+                t, y, orb, U_offset, sun_in_U=self.sun_in_U, illumination=illumination
             )
-            if not sol.success:
-                raise RuntimeError(f"M-GEqOE shadow integration failed: {sol.message}")
-            if len(sol.t) > 0:
-                y_out[idx[: len(sol.t)]] = sol.y.T
-            if sol.status == 1:
-                ev_times = [t_e[0] for t_e in sol.t_events if len(t_e) > 0]
-                ev_states = [y_e[0] for y_e, t_e in zip(sol.y_events, sol.t_events) if len(t_e) > 0]
-                k_min = int(np.argmin(ev_times))
-                t_hit = float(ev_times[k_min])
-                y_hit = ev_states[k_min].copy()
-                t_next = min(t_end, t_hit + eps)
-                sol_tiny = solve_ivp(
-                    rhs, (t_hit, t_next), y_hit,
-                    method=self.method, rtol=self.rtol, atol=self._atol_vec(y_hit),
-                )
-                if not sol_tiny.success:
-                    raise RuntimeError(
-                        f"M-GEqOE shadow restart failed: {sol_tiny.message}"
-                    )
-                t_cur = t_next
-                y_cur = sol_tiny.y[:, -1].copy()
-                for b_i in np.where((times > t_hit) & (times <= t_next))[0]:
-                    y_out[b_i] = y_cur
-            else:
-                break
-        return y_out
+
+        return integrate_with_shadow_restarts(
+            rhs_fixed, times, x0, position_from_mgeqoe, orb,
+            method=self.method, rtol=self.rtol, atol=self._atol_vec(x0),
+            max_step=self.max_step,
+        )
 
     def _integrate(self, orb, times, state, U_offset):
         if len(times) == 1:

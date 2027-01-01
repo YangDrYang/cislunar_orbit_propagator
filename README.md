@@ -89,7 +89,7 @@ These six-vectors use normalized barycentric rotating coordinates in LU and LU/T
 
 ### Batched GPU propagation
 
-`propagate_batch` integrates many independent states on one time grid. The dynamics are the rotating CR3BP, or a Moon-centered two-body plus J2 model in km and km/s. The SPICE `Fast` and `Ref` models stay on the CPU: SPICE is process-wide and is not a GPU kernel.
+`propagate_batch` integrates many independent states on one time grid. The dynamics are the rotating CR3BP, or a Moon-centered two-body plus J2 model in km and km/s. Those two models do not call SPICE. Full `Fast` and `Ref` ensembles use `propagate_full_batch` below: SPICE is sampled on the CPU, and the force evaluation runs on the batch.
 
 ```bash
 python -m pip install ".[gpu]"   # optional JAX; CPU NumPy is the fallback
@@ -106,6 +106,29 @@ print(info["backend"], info["device"], states.shape)  # (3, T, 6)
 ```
 
 `backend="auto"` uses JAX when it is installed and places the scan on a GPU if JAX can see one. `backend="numpy"` forces the vectorized CPU loop. Both use the same fixed-step RK4 and float64. Set `max_step` to control the internal step (`5e-4` TU or `10` s by default).
+
+### Full Fast and Ref ensembles
+
+`propagate_full_batch` is the same kind of batch for the ephemeris force model. SPICE positions and rotation matrices are sampled on the CPU and interpolated during the step, so the harmonics, third bodies and solar radiation pressure run together on the GPU. For both `Fast` and `Ref` the helper turns Earth albedo off, turns relativity off, and turns SRP on with reflection coefficient 1.3 (the Fast model otherwise stores a zero coefficient).
+
+```python
+import numpy as np
+import spiceypy as spice
+from cislunar_propagator import kernels, propagate_full_batch
+
+seeds = np.array([
+    [1838.0, 0.0, 0.0, 0.0, 0.0, 1.633],
+    [1840.0, 1.0, -0.5, 0.0, 0.0, 1.633],
+])
+with kernels():
+    t0 = spice.str2et("2024 JAN 01 00:00:00 UTC")
+    times, states, info = propagate_full_batch(
+        seeds, t0, duration_s=600.0, step_s=30.0, model="Ref"
+    )
+print(info["mode"], info["backend"], info["device"], states.shape)
+```
+
+`model="Fast"` uses the 8×8 lunar field. `model="Ref"` uses the 150×150 field, the 3×3 Earth field, and the Sun and Jupiter point masses.
 
 **The stored J2000 seeds and the rotating tables describe different trajectories.** For example, `DRO14` reaches a sampled radius of about 186,114 km in the 14-day Fast run. Use `reference_orbit("dro")` or `reference_orbit("nrho")` to check periodic closure. The repository's `cr3bp_to_mci` mapping uses instantaneous Earth–Moon separation and angular rate, so mapping a periodic loop to J2000 also changes its closure properties.
 

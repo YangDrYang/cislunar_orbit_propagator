@@ -87,6 +87,26 @@ print(np.max(np.abs(arc[-1] - state0)))
 
 These six-vectors use normalized barycentric rotating coordinates in LU and LU/TU. The simulation uses 382981 seconds per TU. Phase is a fraction of elapsed time around a reference loop. Only the initial state comes from interpolation. The subsequent trajectory follows the CR3BP differential equations.
 
+### Batched GPU propagation
+
+`propagate_batch` integrates many independent states on one time grid. The dynamics are the rotating CR3BP, or a Moon-centered two-body plus J2 model in km and km/s. The SPICE `Fast` and `Ref` models stay on the CPU: SPICE is process-wide and is not a GPU kernel.
+
+```bash
+python -m pip install ".[gpu]"   # optional JAX; CPU NumPy is the fallback
+python examples/batch_propagate.py
+```
+
+```python
+import numpy as np
+from cislunar_propagator import propagate_batch, relay_state
+
+seeds = np.stack([relay_state("dro", phase) for phase in (0.0, 120.0, 240.0)])
+times, states, info = propagate_batch(seeds, duration=0.25, step=0.01)
+print(info["backend"], info["device"], states.shape)  # (3, T, 6)
+```
+
+`backend="auto"` uses JAX when it is installed and places the scan on a GPU if JAX can see one. `backend="numpy"` forces the vectorized CPU loop. Both use the same fixed-step RK4 and float64. Set `max_step` to control the internal step (`5e-4` TU or `10` s by default).
+
 **The stored J2000 seeds and the rotating tables describe different trajectories.** For example, `DRO14` reaches a sampled radius of about 186,114 km in the 14-day Fast run. Use `reference_orbit("dro")` or `reference_orbit("nrho")` to check periodic closure. The repository's `cr3bp_to_mci` mapping uses instantaneous Earth–Moon separation and angular rate, so mapping a periodic loop to J2000 also changes its closure properties.
 
 ## Test and build

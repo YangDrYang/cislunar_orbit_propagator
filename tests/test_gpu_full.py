@@ -74,16 +74,20 @@ def test_short_arc_matches_cpu(mode, orbit, duration):
         states0 = _batch(model["sat"]["X0iner"])
         _times, states, info = propagate_full_batch(
             states0, t0, duration, 30.0, model=mode,
-            max_step=2.0, ephem_step=2.0, backend="numpy",
+            ephem_step=1.0, backend="numpy",
         )
         assert info["mode"] == mode
+        assert info["method"] == "DOP853"
+        assert info["rtol"] == 1e-10
+        assert info["atol"] == 1e-12
         assert info["srp"] is True
         assert info["albedo"] is False
         assert info["relativity"] is False
+        assert info["nfev"] > 12
         for i, seed in enumerate(states0):
-            runner = LunarOrbitPropagator(t0, seed, {"tstep": 30.0, "max_step": 2.0})
+            runner = LunarOrbitPropagator(t0, seed, {"tstep": 30.0})
             _cpu_t, cpu = runner.propagate(model, tspan=duration)
-            assert_allclose(states[i], cpu, rtol=0, atol=1e-8)
+            assert_allclose(states[i], cpu, rtol=0, atol=1e-9)
 
 
 def test_jax_matches_numpy():
@@ -102,11 +106,12 @@ def test_jax_matches_numpy():
         states = _batch(model["sat"]["X0iner"])
         _, numpy_states, _ = propagate_full_batch(
             states, t0, 60.0, 30.0, model="Fast",
-            max_step=5.0, ephem_step=5.0, backend="numpy",
+            ephem_step=5.0, backend="numpy",
         )
         _, jax_states, info = propagate_full_batch(
             states, t0, 60.0, 30.0, model="Fast",
-            max_step=5.0, ephem_step=5.0, backend="jax",
+            ephem_step=5.0, backend="jax",
         )
     assert info["backend"] == "jax"
-    assert_allclose(jax_states, numpy_states, rtol=1e-12, atol=1e-12)
+    assert info["method"] == "DOP853"
+    assert_allclose(jax_states, numpy_states, rtol=1e-11, atol=1e-11)

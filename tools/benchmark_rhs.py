@@ -146,13 +146,16 @@ def legacy_gravity(t, state, model):
 
 
 def _legacy_srp(state, srp, const, t, frame, central, model):
-    xb = spice.spkezr("SUN", t, frame, "NONE", central)[0][:3]
-    u = xb - state[:3]
-    d_l = np.linalg.norm(u)
-    u = u / d_l
-    r = np.linalg.norm(xb)
+    xb = spice.spkezr("SUN", t, frame, "NONE", central)[0]
+    u = xb[:3] - state[:3]
+    u_norm = np.linalg.norm(u)
+    if u_norm == 0:
+        u_norm = 1e-10
+    u = u / u_norm
+    r = np.linalg.norm(xb[:3])
     r_l = np.linalg.norm(state[:3])
     d = np.sqrt(r**2 - model["centralPlanet"]["RE"] ** 2)
+    d_l = np.linalg.norm(state[:3] - xb[:3])
     cos_eta = d / r
     cos_eta_l = (r**2 + d_l**2 - r_l**2) / (2 * r * d_l)
     if (cos_eta_l > cos_eta) and (d_l > d):
@@ -161,15 +164,46 @@ def _legacy_srp(state, srp, const, t, frame, central, model):
     return -(pressure * srp["A"] * srp["CR"] * 1e-3 / srp["m"]) * u
 
 
-def legacy_prophpop(t, state, model):
-    """Original RHS, including radiation with uncached SPICE lookups."""
-    acc = legacy_gravity(t, state, model)
-    srp = model["sat"]["srp"]
+def _legacy_albedo(state, sat, const, t, frame, central, model):
+    xb = spice.spkezr("EARTH", t, frame, "NONE", central)[0]
+    xs = spice.spkezr("SUN", t, frame, "NONE", central)[0]
+    u = xb[:3] - state[:3]
+    u = u / np.linalg.norm(u)
+    r_s = np.linalg.norm(xs[:3] - xb[:3])
+    r = np.linalg.norm(xb[:3])
+    r_l = np.linalg.norm(state[:3])
+    d = np.sqrt(r**2 - model["centralPlanet"]["RE"] ** 2)
+    d_l = np.linalg.norm(state[:3] - xb[:3])
+    cos_eta = d / r
+    cos_eta_l = (r**2 + d_l**2 - r_l**2) / (2 * r * d_l)
+    if (cos_eta_l > cos_eta) and (d_l > d):
+        return np.zeros(3)
+    pressure = const["Ls"] / (4 * np.pi * const["c"] * 1e3 * r_s**2 * 1e6)
+    pressure = pressure / 4 * sat["alb"]["CR"] * (6371 / d_l) ** 2
+    return -(pressure * sat["srp"]["A"] * sat["srp"]["CR"] / sat["srp"]["m"]) * u * 1e-3
+
+
+def legacy_radiation(t, state, model):
+    """Original radiation() path, including the zero-vector default."""
+    sat = model["sat"]
+    srp = sat["srp"]
+    acc = np.zeros(3)
     if srp["stochastic"] or srp["CR"]:
-        acc = acc + _legacy_srp(
+        acc = _legacy_srp(
             state, srp, model["const"], t, model["frame"]["integr"],
             model["centralPlanet"]["stringName"], model,
         )
+    if sat["alb"]["enabled"]:
+        acc += _legacy_albedo(
+            state, sat, model["const"], t, model["frame"]["integr"],
+            model["centralPlanet"]["stringName"], model,
+        )
+    return acc
+
+
+def legacy_prophpop(t, state, model):
+    """Original RHS, including radiation with uncached SPICE lookups."""
+    acc = legacy_gravity(t, state, model) + legacy_radiation(t, state, model)
     return np.concatenate((state[3:6], acc))
 
 

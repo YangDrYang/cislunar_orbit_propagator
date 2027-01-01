@@ -9,11 +9,14 @@ _CACHE = None
 
 @contextmanager
 def evaluation_cache():
-    """Reuse SPICE positions for the duration of one RHS or acceleration call."""
+    """Give this public evaluation a fresh position cache.
+
+    Nested calls, including a callback that evaluates another RHS, do not
+    reuse the outer cache.
+    """
     global _CACHE
     previous = _CACHE
-    if previous is None:
-        _CACHE = {}
+    _CACHE = {}
     try:
         yield
     finally:
@@ -24,11 +27,12 @@ def body_position(name, t, frame, observer):
     """Return the 3-vector from observer to name at ET t, in km.
 
     Inside evaluation_cache(), repeated queries reuse the first SPICE result.
+    Body and observer names are matched case-insensitively, as in SPICE.
     Callers must treat the returned array as read-only.
     """
     if _CACHE is None:
         return spice.spkpos(name, t, frame, "NONE", observer)[0]
-    key = (float(t), frame, observer, name)
+    key = (float(t), str(frame).upper(), str(observer).upper(), str(name).upper())
     pos = _CACHE.get(key)
     if pos is None:
         pos = spice.spkpos(name, t, frame, "NONE", observer)[0]

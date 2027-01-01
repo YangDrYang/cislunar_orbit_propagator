@@ -6,6 +6,7 @@ import spiceypy as spice
 from numpy.testing import assert_allclose
 
 from cislunar_propagator import LoadModel, LoadState, LunarOrbitPropagator, kernels
+from cislunar_propagator.forces import ephem
 from cislunar_propagator.forces.accelharmonic import accelharmonic
 from cislunar_propagator.forces.prophpop import gravity, prophpop, radiation
 
@@ -92,6 +93,47 @@ def test_point_mass_acceleration_and_degree_zero_harmonics():
     assert_allclose(acc, POINT_MASS_ACC, rtol=0, atol=1e-18)
     expected = -model["centralPlanet"]["GM"] * state[:3] / np.linalg.norm(state[:3])**3
     assert_allclose(moon, expected, atol=1e-18, rtol=0)
+
+
+def test_ref_rhs_reuses_sun_and_earth_lookups(monkeypatch):
+    calls = []
+    real = ephem.spice.spkpos
+
+    def counted(name, t, frame, abcorr, observer):
+        calls.append((str(name).upper(), str(observer).upper()))
+        return real(name, t, frame, abcorr, observer)
+
+    monkeypatch.setattr(ephem.spice, "spkpos", counted)
+    with kernels():
+        model = LoadState("llr", LoadModel("Ref"))
+        model["sat"]["alb"]["enabled"] = True
+        prophpop(model["sat"]["t0"], model["sat"]["X0iner"], model)
+    assert calls.count(("SUN", "MOON")) == 1
+    assert calls.count(("EARTH", "MOON")) == 1
+
+
+def test_nested_rhs_does_not_reuse_outer_positions(monkeypatch):
+    calls = []
+    real = ephem.spice.spkpos
+
+    def counted(name, t, frame, abcorr, observer):
+        calls.append(str(name).upper())
+        return real(name, t, frame, abcorr, observer)
+
+    monkeypatch.setattr(ephem.spice, "spkpos", counted)
+    with kernels():
+        model = LoadState("llr", LoadModel("Ref"))
+        t, state = model["sat"]["t0"], model["sat"]["X0iner"]
+
+        def beta(_t):
+            gravity(_t, state, model)
+            return 0.0
+
+        model["sat"]["srp"]["stochastic"] = True
+        model["sat"]["alb"]["enabled"] = True
+        radiation(t, state, model, beta)
+    assert calls.count("SUN") >= 2
+    assert calls.count("EARTH") >= 2
 
 
 def test_ref_srp_and_albedo_match_split_evaluation():

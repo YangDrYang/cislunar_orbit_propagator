@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.23", "scipy>=1.10", "spiceypy>=6"]
 [project.optional-dependencies]
 test = ["pytest>=7"]
 plot = ["matplotlib>=3.7"]
+gpu = ["jax>=0.4.25"]
 
 [project.scripts]
 cislunar-propagate = "cislunar_propagator.__main__:main"

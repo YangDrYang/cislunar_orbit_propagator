@@ -8,25 +8,31 @@ from .accelharmonic import accelharmonic
 from .accelpntmasses import accelpntmasses
 from .accelrel import accelrel
 from .accelsrp import accelsrp
+from .ephem import body_position, evaluation_cache
 
 
-def gravity(t, state, model):
-    """Lunar gravity, differential third-body forces and relativity in km/s²."""
+def _gravity(t, state, model):
     pos = state[:3]
     frame = model["frame"]
     moon, earth = model["centralPlanet"], model["Earth"]
     harmonics = model["prop"]["harmonics"]
-    rotation = spice.pxfrm2(frame["from"], frame["to"], t, t).T
+    degree, order = harmonics["degree"], harmonics["order"]
+    rotation = None
+    if degree or order:
+        rotation = spice.pxform(frame["from"], frame["to"], t).T
     acc = accelharmonic(
-        pos, rotation, harmonics["degree"], harmonics["order"],
+        pos, rotation, degree, order,
         harmonics["Cnm"], harmonics["Snm"], moon["GM"], moon["RE"],
     )
 
     if earth["GM"]:
-        rotation = spice.pxfrm2(frame["fromE"], frame["to"], t, t).T
-        earth_pos = spice.spkezr("EARTH", t, frame["to"], "NONE", "MOON")[0][:3]
+        degree_e, order_e = harmonics["degreeE"], harmonics["orderE"]
+        rotation = None
+        if degree_e or order_e:
+            rotation = spice.pxform(frame["fromE"], frame["to"], t).T
+        earth_pos = body_position("EARTH", t, frame["to"], "MOON")
         args = (
-            rotation, harmonics["degreeE"], harmonics["orderE"],
+            rotation, degree_e, order_e,
             harmonics["ECnm"], harmonics["ESnm"], earth["GM"], earth["RE"],
         )
         # Subtract the Moon's acceleration in the same Earth gravity field.
@@ -44,8 +50,7 @@ def gravity(t, state, model):
     return acc
 
 
-def radiation(t, state, model, beta_interp=None):
-    """Solar radiation pressure and optional Earth albedo in km/s²."""
+def _radiation(t, state, model, beta_interp=None):
     sat = model["sat"]
     srp = sat["srp"]
     if srp["stochastic"] and beta_interp is not None:
@@ -61,7 +66,20 @@ def radiation(t, state, model, beta_interp=None):
     return acc
 
 
+def gravity(t, state, model):
+    """Lunar gravity, differential third-body forces and relativity in km/s²."""
+    with evaluation_cache():
+        return _gravity(t, state, model)
+
+
+def radiation(t, state, model, beta_interp=None):
+    """Solar radiation pressure and optional Earth albedo in km/s²."""
+    with evaluation_cache():
+        return _radiation(t, state, model, beta_interp)
+
+
 def prophpop(t, X0, model, beta_interp=None):
     """Return [velocity, acceleration] at ET t for state X0 in km and km/s."""
-    acc = gravity(t, X0, model) + radiation(t, X0, model, beta_interp)
+    with evaluation_cache():
+        acc = _gravity(t, X0, model) + _radiation(t, X0, model, beta_interp)
     return np.concatenate((X0[3:6], acc))

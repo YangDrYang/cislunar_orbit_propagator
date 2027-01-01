@@ -109,7 +109,7 @@ print(info["backend"], info["device"], states.shape)  # (3, T, 6)
 
 ### Full Fast and Ref ensembles
 
-`propagate_full_batch` is the same kind of batch for the ephemeris force model. SPICE positions and rotation matrices are sampled on the CPU and interpolated during the step, so the harmonics, third bodies and solar radiation pressure run together on the GPU. For both `Fast` and `Ref` the helper turns Earth albedo off, turns relativity off, and turns SRP on with reflection coefficient 1.3 (the Fast model otherwise stores a zero coefficient).
+`propagate_full_batch` integrates that ensemble with SciPy DOP853, the same method and the same default tolerances as the single-spacecraft propagator (`rtol=1e-10`, `atol=1e-12`). SPICE positions and rotation matrices are sampled on the CPU and interpolated in the right-hand side, so every DOP853 stage evaluates the harmonics, third bodies and solar radiation pressure for the whole batch together. For both `Fast` and `Ref` the helper turns Earth albedo off, turns relativity off, and turns SRP on with reflection coefficient 1.3 (the Fast model otherwise stores a zero coefficient).
 
 ```python
 import numpy as np

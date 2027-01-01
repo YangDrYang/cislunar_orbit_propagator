@@ -1,6 +1,6 @@
 # Cislunar propagator
 
-**Original developer** — Quentin Gautier developed the original [Lunar Orbit Propagator](https://github.com/Quent2G/Lunar-Orbit-Propagator) on which this Python package is based. UNSW CSE COMP9900 capstone project A-NEVER-SLEEP-TEAM has translate the MATLAB into Python. Grok Bot is further used to generate this repo and tidy up the code.  
+**Original developer** — Quentin Gautier developed the original [Lunar Orbit Propagator](https://github.com/Quent2G/Lunar-Orbit-Propagator) on which this Python package is based. UNSW CSE COMP9900 capstone project A-NEVER-SLEEP-TEAM has translated MATLAB into Python. Grok Bot is further used to generate this repo and tidy up the code.  
 
 **Citation** — If you use this code in your research, please cite [the paper listed on Google Scholar](https://scholar.google.com/citations?view_op=view_citation&hl=en&user=0XZJ-c0AAAAJ&sortby=pubdate&citation_for_view=0XZJ-c0AAAAJ:rTD5ala9j4wC).
 

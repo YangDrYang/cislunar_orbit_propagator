@@ -19,6 +19,15 @@ _DEFAULT_KERNELS = (
 )
 
 
+def load_default_kernels():
+    """Furnish the packaged kernels and leave them loaded."""
+    for name in _DEFAULT_KERNELS:
+        path = DATA / "kernels" / name
+        if not path.is_file():
+            raise FileNotFoundError(f"Required SPICE kernel missing: {path}")
+        spice.furnsh(str(path))
+
+
 @contextmanager
 def kernels(*additional_paths):
     """Load packaged kernels, then optional overrides, for the scope of a block.

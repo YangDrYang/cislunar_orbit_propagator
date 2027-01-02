@@ -1,0 +1,13 @@
+name: cislunar-uq
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy=2.5.5
+  - scipy=1.18.1
+  - matplotlib=3.11.2
+  - pytest=9.2.0
+  - pip
+  - pip:
+      - spiceypy==8.4.0
+      - -e .

@@ -7,6 +7,8 @@ from .cr3bp import (
     reference_orbit,
     relay_state,
 )
+from .femc import femc_fixed, femc_restart, make_ensemble, moments
+from .house import house_predict
 from .forces.prophpop import prophpop
 from .kernels import kernels
 from .model import LoadModel
@@ -15,6 +17,7 @@ from .states import LoadState
 
 __all__ = [
     "LoadModel", "LoadState", "LunarOrbitPropagator", "TU_SECONDS",
-    "cr3bp_to_mci", "kernels", "propagate", "propagate_cr3bp",
+    "cr3bp_to_mci", "femc_fixed", "femc_restart", "kernels",
+    "house_predict", "make_ensemble", "moments", "propagate", "propagate_cr3bp",
     "prophpop", "reference_orbit", "relay_state",
 ]
